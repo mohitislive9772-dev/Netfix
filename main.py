@@ -1,9 +1,12 @@
 
+
 #!/usr/bin/env python3
 """
 ╔══════════════════════════════════════════╗
-║        ZONEX X OTP BOT v5.7              ║
-║  Fixed All Issues & Premium UI           ║
+║        ZONEX X OTP BOT v5.0              ║
+║  Channel Gate · Key Entry · Time Plans   ║
+║  Referral · Multi-Firebase · Admin Panel ║
+║  FIX: Only Real Phone Numbers in List    ║
 ╚══════════════════════════════════════════╝
 """
 
@@ -27,10 +30,10 @@ _admin_ids_setting = (
     or "8917259924"
 )
 ADMIN_IDS      = [int(x.strip()) for x in _admin_ids_setting.split(",") if x.strip()]
-ADMIN_USERNAME = "@AG01448"  # <--- Updated Username
+ADMIN_USERNAME = "@AG14447"
 BOT_DEV        = "@zonexarmy"
 DATA_FILE      = "bot/data.json"
-AUTO_REFRESH   = 3  # Fast Auto Refresh
+AUTO_REFRESH   = 10
 
 # ─── Firebase Configuration ─────────────────────────────────────────────────
 FIREBASE_CONFIG = {
@@ -95,23 +98,14 @@ def _default_data() -> dict:
         "maintenance": False,
     }
 
-def _migrate_keys(d: dict) -> dict:
-    for uid, u in d.get("users", {}).items():
-        k = u.get("key", "")
-        if not k.startswith("ZONEX-"):
-            old = k
-            u["key"] = _gen_key_raw()
-            logger.info(f"🔑 Key migrated {uid}: {old} → {u['key']}")
-    return d
-
 def load_data() -> dict:
     try:
         if os.path.exists(DATA_FILE):
             with open(DATA_FILE) as f:
                 d = json.load(f)
             d.pop("activation_codes", None)
-            d = _migrate_keys(d)
             for uid, u in d.get("users", {}).items():
+                u.setdefault("key",            _gen_key_raw())
                 u.setdefault("expires_at",     None)
                 u.setdefault("referred_by",    None)
                 u.setdefault("referral_count", 0)
@@ -165,8 +159,8 @@ async def _load_firestore() -> bool:
                 if not isinstance(d, dict):
                     return False
                 d.pop("activation_codes", None)
-                d = _migrate_keys(d)
                 for uid, u in d.get("users", {}).items():
+                    u.setdefault("key",            _gen_key_raw())
                     u.setdefault("expires_at",     None)
                     u.setdefault("referred_by",    None)
                     u.setdefault("referral_count", 0)
@@ -348,6 +342,7 @@ def _normalize_phone(ph) -> str:
 def _has_valid_phone(info: dict) -> bool:
     if not isinstance(info, dict):
         return False
+    # Har possible key check karo
     raw = (
         info.get("phone") or info.get("mobNo") or info.get("phoneNumber")
         or info.get("mobile") or info.get("Mobile") or info.get("phone_number")
@@ -359,6 +354,7 @@ def _has_valid_phone(info: dict) -> bool:
     norm = _normalize_phone(raw)
     if norm == "—":
         return False
+    # Kam se kam 10 digit ka number hona chahiye
     if len(re.sub(r"\D", "", norm)) < 10:
         return False
     return True
@@ -377,6 +373,7 @@ def _extract_phone(info: dict) -> str:
             if n != "—":
                 return n
                 
+    # Nested sims check
     sims = info.get("sims") or {}
     sim_list = sims if isinstance(sims, list) else list(sims.values())
     for sim in sim_list:
@@ -389,6 +386,7 @@ def _extract_phone(info: dict) -> str:
                 if n != "—":
                     return n
                     
+    # Nested dicts check
     for k, v in info.items():
         if isinstance(v, dict):
             for kk in keys:
@@ -423,12 +421,13 @@ def _build_device_record(info: dict, dev_id: str) -> dict:
     fb_online = _is_online_fb(info)
     is_online = bool(fb_online)
     
+    # Agar phone valid hai, tabhi online count hoga
     display_online = is_online and phone_ok
     
     ts_raw = (info.get("lastSeen") or info.get("last_seen")
               or info.get("lastOnline") or info.get("last_online") or "")
     return {
-        "online":    display_online,
+        "online":    display_online, # Only count if phone is valid
         "has_phone": phone_ok,
         "phone":     phone, 
         "name":      str(info.get("modelName") or info.get("model")
@@ -564,41 +563,13 @@ def count_total() -> int:
 def count_otps() -> int:
     return sum(len(ol) for om in otp_cache.values() for ol in om.values())
 
-# ══════════════════════════════════════════════════════════════════════════════
-#  ★★★ FIXED: DUPLICATE NUMBERS HATANE KA FUNCTION ★★★
-# ══════════════════════════════════════════════════════════════════════════════
 def all_online() -> list:
-    seen_numbers = set()
-    online_devices = []
-    
-    for lb, dm in device_cache.items():
-        for did, info in dm.items():
-            if info.get("online"):
-                raw_phone = info.get("phone", "—")
-                if raw_phone == "—":
-                    continue
-                
-                # Sirf pure digits nikalo (space, +91, -, sab remove)
-                clean_digits = re.sub(r'\D', '', str(raw_phone))
-                
-                # Last 10 digits uthao (kyunki 10 digit number hota hai)
-                if len(clean_digits) >= 10:
-                    clean_phone = clean_digits[-10:]
-                else:
-                    clean_phone = clean_digits
-                
-                # Check karo duplicate toh nahi hai
-                if clean_phone in seen_numbers:
-                    continue 
-                    
-                seen_numbers.add(clean_phone)
-                
-                # Format karke wapas set karo taaki UI mein acha dikhe
-                info["phone"] = f"+91{clean_phone}" if len(clean_phone) == 10 else clean_phone
-                
-                online_devices.append((lb, did, info))
-                
-    return online_devices
+    return [
+        (lb, did, info)
+        for lb, dm in device_cache.items()
+        for did, info in dm.items()
+        if info.get("online")
+    ]
 
 def resolve_label(esc: str) -> str:
     for cfg in data["firebase_configs"]:
@@ -677,31 +648,22 @@ def fmt_ts(ts) -> str:
     except: pass
     return "—"
 
-# ══════════════════════════════════════════════════════════════════════════════
-#  ★★★ TEXT BUILDERS (PREMIUM UI) ★★★
-# ══════════════════════════════════════════════════════════════════════════════
-
+# ─── Text builders ────────────────────────────────────────────────────────────
 def txt_welcome_panel(name: str, uid: int) -> str:
     tl  = time_left_str(uid)
     on  = count_online()
     otp = count_otps()
-    status = "✅ Active" if has_access(uid) else "❌ Expired"
-    
+    dbs = len(data['firebase_configs'])
     return (
-        f"╭━━━━━━━━━━━━━━━━━━━━━━╮\n"
-        f"🤖 <b>𝐙𝐎𝐍𝐄𝐗 𝐗 𝐎𝐓𝐏 𝐁𝐎𝐓</b>\n"
-        f"╰━━━━━━━━━━━━━━━━━━━━━━╯\n\n"
-        f"👋 Welcome, <b>{name}</b>!\n\n"
-        f"╭──────────────────────╮\n"
-        f"⏱️ <b>𝐀𝐂𝐂𝐄𝐒𝐒</b>  ›  {tl}\n"
-        f"🟢 <b>𝐒𝐓𝐀𝐓𝐔𝐒</b>   ›  {status}\n"
-        f"╰──────────────────────╯\n\n"
-        f"╭━━━ 📡 <b>𝐋𝐈𝐕𝐄 𝐒𝐓𝐀𝐓𝐒</b> ━━━╮\n"
-        f"🟢 Online      › {on}\n"
-        f"🔑 Total OTPs  › {otp}\n"
-        f"╰━━━━━━━━━━━━━━━━━━━━━━╯\n\n"
-        f"🕐 Last Sync  › {last_refresh}\n"
-        f"🔄 Auto Refresh › {AUTO_REFRESH}s"
+        f"🤖 <b>ZONEX X OTP Bot</b>\n"
+        f"{'━'*28}\n\n"
+        f"👋 Hey, <b>{name}!</b>\n"
+        f"⏱ Access  ›  <b>{tl}</b>\n\n"
+        f"<b>📡 Live Status</b>\n"
+        f"  ├ 🟢 Online   <code>{on}</code> device{'s' if on!=1 else ''}\n"
+        f"  ├ 🔑 OTPs     <code>{otp}</code>\n"
+        f"  └ 🔥 Firebase  <code>{dbs}</code> DB\n\n"
+        f"<i>🕐 Last sync: {last_refresh}  ·  auto {AUTO_REFRESH}s</i>"
     )
 
 def txt_device_card(label: str, dev_id: str) -> str:
@@ -715,55 +677,41 @@ def txt_device_card(label: str, dev_id: str) -> str:
     last_seen = str(info.get('last_seen','—'))
 
     header = (
-        f"╭━━━━━━━━━━━━━━━━━━━━━━╮\n"
-        f"📱 <b>𝐃𝐄𝐕𝐈𝐂𝐄 𝐈𝐍𝐅𝐎</b>\n"
-        f"╰━━━━━━━━━━━━━━━━━━━━━━╯\n\n"
-        f"╭──────────────────────╮\n"
-        f"📞 Number   › <code>{phone}</code>\n"
-        f"🔋 Battery  › {battery}\n"
-        f"🤖 Android  › {android}\n"
-        f"📡 Network  › {network}\n"
-        f"🌐 IP       › {ip}\n"
-        f"🕐 Last Seen › {last_seen}\n"
-        f"🔥 Database › {label}\n"
-        f"╰──────────────────────╯\n\n"
-        f"╭━━━ 🔑 <b>𝐋𝐀𝐓𝐄𝐒𝐓 𝐎𝐓𝐏</b> ━━━╮\n"
+        f"📱 <b><code>{phone}</code></b>  <i>(tap to copy)</i>\n"
+        f"{'━'*28}\n"
+        f"🔋 Battery  ›  <code>{battery}</code>\n"
+        f"🤖 Android  ›  <code>{android}</code>\n"
+        f"📡 Network  ›  <code>{network}</code>\n"
+        f"🌐 IP       ›  <code>{ip}</code>\n"
+        f"🕐 Last Seen›  <code>{last_seen}</code>\n"
+        f"🔥 DB       ›  <code>{label}</code>\n\n"
+        f"<b>🔑 Latest OTP</b>\n{'─'*28}"
     )
     lines = [header]
     if otps:
         e = otps[0]
         lines.append(
-            f"⚡ CODE   › <b><code>{e['otp']}</code></b>\n"
-            f"📤 Sender › {e['sender']}\n"
-            f"🕐 Time   › {e['time']}\n"
-            f"╰━━━━━━━━━━━━━━━━━━━━━━╯"
+            f"\n  ⚡ <b><code>{e['otp']}</code></b>\n"
+            f"  📤 <i>{e['sender']}</i>\n"
+            f"  🕐 {e['time']}"
         )
     else:
-        lines.append(
-            f"❌ <i>Koi recent OTP nahi mila</i>\n"
-            f"╰━━━━━━━━━━━━━━━━━━━━━━╯"
-        )
+        lines.append("\n  ❌ <i>Koi recent OTP nahi mila</i>")
     return "".join(lines)
 
 def txt_otp_alert(label: str, dev_id: str, e: dict, info: dict) -> str:
-    msg_text = e.get('msg', '')
-    if len(msg_text) > 200:
-        msg_text = msg_text[:200] + "..."
-        
     return (
-        f"╭━━━━━━━━━━━━━━━━━━━━━━╮\n"
-        f"⚡ <b>𝐎𝐓𝐏 𝐀𝐋𝐄𝐑𝐓</b> ⚡\n"
-        f"╰━━━━━━━━━━━━━━━━━━━━━━╯\n\n"
-        f"🔐 <b>𝐕𝐄𝐑𝐈𝐅𝐈𝐂𝐀𝐓𝐈𝐎𝐍 𝐂𝐎𝐃𝐄</b>\n\n"
-        f"⚡ <b><code>{e['otp']}</code></b> ⚡\n\n"
-        f"╭──────────────────────╮\n"
-        f"📞 𝐍𝐮𝐦𝐛𝐞𝐫 › <code>{info.get('phone','—')}</code>\n"
-        f"📤 𝐒𝐞𝐧𝐝𝐞𝐫 › {e['sender']}\n"
-        f"🕐 𝐓𝐢𝐦𝐞   › {e['time']}\n"
-        f"╰──────────────────────╯\n\n"
-        f"💬 <b>𝐌𝐄𝐒𝐒𝐀𝐆𝐄</b>\n"
-        f"<i>{msg_text}</i>\n\n"
-        f"🤖 <b>ZONEX X OTP Bot</b> · {BOT_DEV}"
+        f"⚡ <b>OTP ALERT</b> ⚡\n"
+        f"{'━'*30}\n\n"
+        f"🔢  <b><code>{e['otp']}</code></b>\n\n"
+        f"{'━'*30}\n"
+        f"📞 <code>{info.get('phone','—')}</code>\n"
+        f"📤 {e['sender']}\n"
+        f"🕐 {e['time']}\n"
+        f"{'─'*30}\n"
+        f"💬 <i>{e['msg'][:200]}{'…' if len(e['msg'])>200 else ''}</i>\n"
+        f"{'━'*30}\n"
+        f"🤖 <b>ZONEX X OTP Bot</b>  ·  {BOT_DEV}"
     )
 
 def txt_user_panel(uid: int) -> str:
@@ -773,18 +721,38 @@ def txt_user_panel(uid: int) -> str:
     rh   = get_referral_hours()
     tl   = time_left_detailed(uid)
     return (
-        f"╭━━━━━━━━━━━━━━━━━━━━━━╮\n"
-        f"🔑 <b>𝐊𝐄𝐘 𝐒𝐘𝐒𝐓𝐄𝐌</b>\n"
-        f"╰━━━━━━━━━━━━━━━━━━━━━━╯\n\n"
+        f"🔑 <b>KEY SYSTEM</b>\n"
+        f"{'━'*28}\n\n"
         f"🆔 User ID\n"
         f"   <code>{uid}</code>\n\n"
         f"⏱ Access Status\n"
         f"   <b>{tl}</b>\n\n"
         f"🗝 Permanent Key\n"
         f"   <code>{key}</code>\n\n"
-        f"👥 Referrals  ›  <b>{refs}</b>  <i>(+{int(refs*rh)}h earned)</i>\n\n"
+        f"👥 Referrals  ›  <b>{refs}</b>  <i>(+{int(refs*rh)}h earned)</i>\n"
+        f"{'─'*28}\n"
         f"<i>Key kabhi nahi badlegi — sirf tumhari hai 🔒</i>"
     )
+
+def txt_plans() -> str:
+    plans = data.get("pricing_plans",[])
+    upi   = data.get("upi_id","")
+    if not plans:
+        return f"💰 Koi plan nahi hai abhi.\n👑 Contact: {ADMIN_USERNAME}"
+    lines = ["💰 <b>Buy Key — Plans</b>\n","━"*28,"\n\n"]
+    for p in plans:
+        h = int(p['hours'])
+        if h >= 720: dur = f"{h//720} Month"
+        elif h >= 168: dur = f"{h//168} Week"
+        elif h >= 24: dur = f"{h//24} Din"
+        else: dur = f"{h}h"
+        lines.append(f"📦 <b>{dur}</b>  —  ⏱{h}h  —  💵 <b>₹{p['price']}</b>\n")
+    lines.append(f"\n{'─'*28}\n")
+    if upi:
+        lines.append(f"💳 <b>UPI ID:</b> <code>{upi}</code>\n\n")
+    lines += [f"<i>Payment ke baad admin ko screenshot bhejo.</i>\n",
+              f"👑 {ADMIN_USERNAME}"]
+    return "".join(lines)
 
 def txt_stats() -> str:
     active = sum(1 for s, u in data["users"].items() if has_access(int(s)))
@@ -792,9 +760,8 @@ def txt_stats() -> str:
     tot    = count_total()
     otp    = count_otps()
     return (
-        f"╭━━━━━━━━━━━━━━━━━━━━━━╮\n"
-        f"📊 <b>𝐒𝐘𝐒𝐓𝐄𝐌 𝐒𝐓𝐀𝐓𝐒</b>\n"
-        f"╰━━━━━━━━━━━━━━━━━━━━━━╯\n\n"
+        f"📊 <b>System Stats</b>\n"
+        f"{'━'*28}\n\n"
         f"<b>Devices</b>\n"
         f"  ├ 🟢 Online    <code>{on}</code>\n"
         f"  └ 📱 Total     <code>{tot}</code>\n\n"
@@ -810,67 +777,20 @@ def txt_stats() -> str:
 def txt_expired(name: str) -> str:
     rh = get_referral_hours()
     return (
-        f"━━━━━━━━━━━━━━━━━━━━━━━\n"
-        f"⏰ <b>𝐀𝐂𝐂𝐄𝐒𝐒 𝐄𝐗𝐏𝐈𝐑𝐄𝐃</b>\n"
-        f"━━━━━━━━━━━━━━━━━━━━━━━\n\n"
-        f"😔 Arre <b>{name}</b>,\n"
-        f"   tumhara time khatam ho gaya!\n\n"
-        f"━━━━━━━━━━━━━━━━━━━━━━━\n"
-        f"💎 <b>𝐂𝐇𝐎𝐎𝐒𝐄 𝐘𝐎𝐔𝐑 𝐎𝐏𝐓𝐈𝐎𝐍</b>\n"
-        f"━━━━━━━━━━━━━━━━━━━━━━━\n\n"
-        f"💰 <b>𝐁𝐔𝐘 𝐊𝐄𝐘</b>\n"
-        f"   Plan kharido, turant access milega.\n\n"
-        f"━━━━━━━━━━━━━━━━━━━━━━━\n"
-        f"👥 <b>𝐑𝐄𝐅𝐄𝐑 & 𝐄𝐀𝐑𝐍</b>\n"
-        f"   Ek dost = FREE +{rh:.0f} hour access! 🎁\n\n"
-        f"━━━━━━━━━━━━━━━━━━━━━━━\n"
-        f"🔗 Refer link ke liye 👇\n"
-        f"   neeche button dabao!\n"
-        f"━━━━━━━━━━━━━━━━━━━━━━━"
+        f"⏰ <b>Access Khatam!</b>\n"
+        f"{'━'*28}\n\n"
+        f"Arre <b>{name}</b>, tumhara time khatam ho gaya! 😔\n\n"
+        f"<b>Wapas aane ke 2 tarike:</b>\n\n"
+        f"💰 <b>Buy Key</b>\n"
+        f"   Plan kharido, turant access milega\n\n"
+        f"👥 <b>Refer & Earn</b>\n"
+        f"   Ek dost = FREE <b>+{rh:.0f}h</b> access! Bilkul free!\n"
+        f"{'─'*28}\n"
+        f"<i>Refer link ke liye 👇 button dabao</i>"
     )
 
 def get_referral_hours() -> float:
     return float(data.get("referral_hours", 1))
-
-# ══════════════════════════════════════════════════════════════════════════════
-#  ★★★ PREMIUM BUY PLANS TEXT ★★★
-# ══════════════════════════════════════════════════════════════════════════════
-def txt_buy_plans_panel(uid: int) -> str:
-    plans = data.get("pricing_plans", [])
-    upi   = data.get("upi_id", "") or "Not Set"
-    
-    plan_lines = []
-    for p in plans:
-        h = p['hours']
-        if h >= 720:   dur = f"{int(h//720)} Month"
-        elif h >= 168: dur = f"{int(h//168)} Week"
-        elif h >= 24:  dur = f"{int(h//24)} Din"
-        else:          dur = f"{h} hours"
-        
-        icon = "📦"
-        
-        plan_lines.append(f"{icon} {dur} — 💵 ₹{p['price']}")
-        
-    plans_text = "\n".join(plan_lines)
-    
-    return (
-        f"╭━━━━━━━━━━━━━━━━━━━━━━╮\n"
-        f"💎 <b>ZONEX X OTP</b>\n"
-        f"💵 <b>BUY KEY</b>\n"
-        f"╰━━━━━━━━━━━━━━━━━━━━━━╯\n\n"
-        f"✨ <b>Choose Your Perfect Plan</b>\n\n"
-        f"Niche se apna plan choose karo 👇\n"
-        f"<i>Plan pe tap karo — QR, UPI aur details dekhne ke liye.</i>\n\n"
-        f"╭──────────────────────╮\n"
-        f"💳 Secure Payment\n"
-        f"📱 UPI Available\n"
-        f"📦 Choose Your Plan\n"
-        f"╰──────────────────────╯\n\n"
-        f"{plans_text}\n\n"
-        f"━━━━━━━━━━━━━━━━━━━━━━━━\n\n"
-        f"💳 <b>UPI ID:</b> <code>{upi}</code>\n\n"
-        f"👑 {ADMIN_USERNAME}"
-    )
 
 # ─── Keyboards ────────────────────────────────────────────────────────────────
 def kb_main(uid: int) -> InlineKeyboardMarkup:
@@ -890,7 +810,6 @@ def kb_back(page: str = "main_menu") -> InlineKeyboardMarkup:
         InlineKeyboardButton("🔄 Refresh", callback_data="refresh"),
     ]])
 
-# ★★★ FIXED: Button text mein se [0🔑] hata diya gaya hai ★★★
 def kb_online(devices: list, page: int) -> InlineKeyboardMarkup:
     start = page * DEVICES_PER_PAGE
     chunk = devices[start:start+DEVICES_PER_PAGE]
@@ -898,11 +817,11 @@ def kb_online(devices: list, page: int) -> InlineKeyboardMarkup:
     for i in range(0, len(chunk), 2):
         row = []
         for lb, did, info in chunk[i:i+2]:
+            cnt  = len(otp_cache.get(lb,{}).get(did,[]))
             ph   = info.get("phone","—") or "—"
             ph_short = ph[-10:] if ph != "—" else "—"
             esc  = lb.replace(":","_")
-            # Yahan sirf number dikhega, keys nahi
-            row.append(InlineKeyboardButton(f"🟢 {ph_short}",
+            row.append(InlineKeyboardButton(f"🟢 {ph_short} [{cnt}🔑]",
                                             callback_data=f"dev:{esc}:{did}:{page}"))
         rows.append(row)
     nav, total = [], max(1,(len(devices)+DEVICES_PER_PAGE-1)//DEVICES_PER_PAGE)
@@ -939,7 +858,6 @@ def kb_expired() -> InlineKeyboardMarkup:
          InlineKeyboardButton("👥 Refer & Earn",  callback_data="refer")],
     ])
 
-# ★★★ PREMIUM PLAN BUTTONS (Screenshot wale) ★★★
 def kb_plans_user() -> InlineKeyboardMarkup:
     plans = data.get("pricing_plans", [])
     rows = []
@@ -948,12 +866,10 @@ def kb_plans_user() -> InlineKeyboardMarkup:
         if h >= 720:   dur = f"{int(h//720)} Month"
         elif h >= 168: dur = f"{int(h//168)} Week"
         elif h >= 24:  dur = f"{int(h//24)} Din"
-        else:          dur = f"{h} hours"
-        
+        else:          dur = f"{h}h"
         rows.append([InlineKeyboardButton(
-            f"📦 {dur} · ₹{p['price']}",
+            f"📦 {dur}  ·  {int(h)}h  ·  ₹{p['price']}",
             callback_data=f"buy_plan:{p['id']}")])
-            
     rows.append([InlineKeyboardButton("◀️ KEY SYSTEM", callback_data="user_panel")])
     return InlineKeyboardMarkup(rows)
 
@@ -1104,11 +1020,9 @@ async def cmd_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     all_joined, missing = await check_channels(ctx.bot, uid)
     if not all_joined:
         await update.message.reply_text(
-            f"╭━━━━━━━━━━━━━━━━━━━━━━╮\n"
-            f"🤖  <b>𝐙𝐎𝐍𝐄𝐗 𝐗 𝐎𝐓𝐏 𝐁𝐎𝐓</b>\n"
-            f"╰━━━━━━━━━━━━━━━━━━━━━━╯\n\n"
-            f"👋 Welcome <b>{name}</b>!\n\n"
-            f"🔒 <b>𝐁𝐎𝐓 𝐀𝐂𝐂𝐄𝐒𝐒 𝐑𝐄𝐐𝐔𝐈𝐑𝐄𝐃</b>\n\n"
+            f"🤖 <b>ZONEX X OTP Bot</b>\n"
+            f"{'━'*28}\n\n"
+            f"👋 <b>Welcome {name}!</b>\n\n"
             f"Bot use karne ke liye pehle\n"
             f"yeh channels join karo 👇",
             parse_mode="HTML",
@@ -1116,25 +1030,6 @@ async def cmd_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         )
         return ConversationHandler.END
 
-    # AGAR CHANNELS DONE HAI PAR KEY VERIFY NAHI HUI HAI
-    if u.get("channels_done") and not u.get("key_verified"):
-        key = get_key(uid)
-        await update.message.reply_text(
-            f"╭━━━━━━━━━━━━━━━━━━━━━━╮\n"
-            f"🎉 <b>𝐖𝐄𝐋𝐂𝐎𝐌𝐄 𝐓𝐎 𝐙𝐎𝐍𝐄𝐗 𝐎𝐓𝐏!</b>\n"
-            f"╰━━━━━━━━━━━━━━━━━━━━━━╯\n\n"
-            f"🎁 <b>{WELCOME_HOURS} 𝐇𝐎𝐔𝐑 𝐅𝐑𝐄𝐄 𝐀𝐂𝐂𝐄𝐒𝐒!</b>\n\n"
-            f"━━━━━━━━━━━━━━━━━━━━━━\n"
-            f"🗝 <b>𝐘𝐎𝐔𝐑 𝐏𝐄𝐑𝐌𝐀𝐍𝐄𝐍𝐓 𝐊𝐄𝐘:</b>\n\n"
-            f"<code>{key}</code>\n\n"
-            f"━━━━━━━━━━━━━━━━━━━━━━\n"
-            f"👆 Copy Key & Send It Here\n"
-            f"⚡ Panel Opens Instantly!",
-            parse_mode="HTML"
-        )
-        return WAIT_KEY
-
-    # PEHLI BAAR AA RAHA HAI
     if not u.get("channels_done"):
         add_hours(uid, WELCOME_HOURS)
         u["channels_done"] = True
@@ -1152,29 +1047,36 @@ async def cmd_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
             try:
                 await ctx.bot.send_message(
                     ref_uid,
-                    f"╭━━━━━━━━━━━━━━━━━━━━━━╮\n"
-                    f"🎉  <b>𝐑𝐄𝐅𝐄𝐑𝐑𝐀𝐋 𝐁𝐎𝐍𝐔𝐒</b>\n"
-                    f"╰━━━━━━━━━━━━━━━━━━━━━━╯\n\n"
-                    f"✅ Referral Joined Successfully!\n"
-                    f"⏱️ Bonus Added › +{rh:.0f} hour\n\n"
-                    f"━━━━━━━━━━━━━━━━━━━━━━\n\n"
-                    f"🎁 <b>𝐅𝐑𝐄𝐄 𝐀𝐂𝐂𝐄𝐒𝐒 𝐀𝐂𝐓𝐈𝐕𝐀𝐓𝐄𝐃!</b>\n"
-                    f"⚡ +{rh:.0f} hour Added to Your Account",
+                    f"🎉 <b>Referral Bonus!</b>\n\n"
+                    f"Tumhare referral <b>{name}</b> ne join kar liya!\n"
+                    f"⏱ <b>+{rh:.0f} Hour</b> add hua tumhare account mein!",
                     parse_mode="HTML"
                 )
             except: pass
 
         await update.message.reply_text(
-            f"╭━━━━━━━━━━━━━━━━━━━━━━╮\n"
-            f"🎉 <b>𝐖𝐄𝐋𝐂𝐎𝐌𝐄 𝐓𝐎 𝐙𝐎𝐍𝐄𝐗 𝐎𝐓𝐏!</b>\n"
-            f"╰━━━━━━━━━━━━━━━━━━━━━━╯\n\n"
-            f"🎁 <b>{WELCOME_HOURS} 𝐇𝐎𝐔𝐑 𝐅𝐑𝐄𝐄 𝐀𝐂𝐂𝐄𝐒𝐒!</b>\n\n"
-            f"━━━━━━━━━━━━━━━━━━━━━━\n"
-            f"🗝 <b>𝐘𝐎𝐔𝐑 𝐏𝐄𝐑𝐌𝐀𝐍𝐄𝐍𝐓 𝐊𝐄𝐘:</b>\n\n"
+            f"🎉 <b>Welcome to ZONEX X OTP Bot!</b>\n"
+            f"{'━'*28}\n\n"
+            f"🎁 <b>{WELCOME_HOURS} Hour FREE access mila!</b>\n\n"
+            f"{'─'*28}\n"
+            f"🗝 <b>Tumhari Permanent Key:</b>\n\n"
             f"<code>{key}</code>\n\n"
-            f"━━━━━━━━━━━━━━━━━━━━━━\n"
-            f"👆 Copy Key & Send It Here\n"
-            f"⚡ Panel Opens Instantly!",
+            f"{'─'*28}\n"
+            f"👆 <b>Upar se key copy karo aur yahan bhejo</b>\n"
+            f"<i>Panel turant khul jaayega ⚡</i>",
+            parse_mode="HTML"
+        )
+        return WAIT_KEY
+
+    if not u.get("key_verified"):
+        key = get_key(uid)
+        await update.message.reply_text(
+            f"🗝 <b>Key Verification</b>\n"
+            f"{'━'*28}\n\n"
+            f"Apni key copy karo aur yahan bhejo:\n\n"
+            f"<code>{key}</code>\n\n"
+            f"{'─'*28}\n"
+            f"<i>Key bhejne ke baad panel khul jaayega ⚡</i>",
             parse_mode="HTML"
         )
         return WAIT_KEY
@@ -1295,18 +1197,16 @@ async def button(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
             u["key_verified"]  = False
             save_data(data)
             key = get_key(uid)
-            
             await q.edit_message_text(
-                f"╭━━━━━━━━━━━━━━━━━━━━━━╮\n"
-                f"🎉 <b>𝐖𝐄𝐋𝐂𝐎𝐌𝐄 𝐓𝐎 𝐙𝐎𝐍𝐄𝐗 𝐎𝐓𝐏!</b>\n"
-                f"╰━━━━━━━━━━━━━━━━━━━━━━╯\n\n"
-                f"🎁 <b>{WELCOME_HOURS} 𝐇𝐎𝐔𝐑 𝐅𝐑𝐄𝐄 𝐀𝐂𝐂𝐄𝐒𝐒!</b>\n\n"
-                f"━━━━━━━━━━━━━━━━━━━━━━\n"
-                f"🗝 <b>𝐘𝐎𝐔𝐑 𝐏𝐄𝐑𝐌𝐀𝐍𝐄𝐍𝐓 𝐊𝐄𝐘:</b>\n\n"
+                f"🎉 <b>Welcome to ZONEX X OTP Bot!</b>\n"
+                f"{'━'*28}\n\n"
+                f"🎁 <b>{WELCOME_HOURS} Hour FREE access mila!</b>\n\n"
+                f"{'─'*28}\n"
+                f"🗝 <b>Tumhari Permanent Key:</b>\n\n"
                 f"<code>{key}</code>\n\n"
-                f"━━━━━━━━━━━━━━━━━━━━━━\n"
-                f"👆 Copy Key & Send It Here\n"
-                f"⚡ Panel Opens Instantly!",
+                f"{'─'*28}\n"
+                f"👆 <b>Upar se key copy karo aur yahan bhejo</b>\n"
+                f"<i>Panel turant khul jaayega ⚡</i>",
                 parse_mode="HTML"
             )
             ctx.user_data["waiting_key"] = True
@@ -1320,14 +1220,9 @@ async def button(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
                 try:
                     await ctx.bot.send_message(
                         ref_uid,
-                        f"╭━━━━━━━━━━━━━━━━━━━━━━╮\n"
-                        f"🎉  <b>𝐑𝐄𝐅𝐄𝐑𝐑𝐀𝐋 𝐁𝐎𝐍𝐔𝐒</b>\n"
-                        f"╰━━━━━━━━━━━━━━━━━━━━━━╯\n\n"
-                        f"✅ Referral Joined Successfully!\n"
-                        f"⏱️ Bonus Added › +{rh:.0f} hour\n\n"
-                        f"━━━━━━━━━━━━━━━━━━━━━━\n\n"
-                        f"🎁 <b>𝐅𝐑𝐄𝐄 𝐀𝐂𝐂𝐄𝐒𝐒 𝐀𝐂𝐓𝐈𝐕𝐀𝐓𝐄𝐃!</b>\n"
-                        f"⚡ +{rh:.0f} hour Added to Your Account",
+                        f"🎉 <b>Referral Bonus!</b>\n\n"
+                        f"Tumhara referral join ho gaya!\n"
+                        f"⏱ <b>+{rh:.0f} Hour</b> add hua!",
                         parse_mode="HTML"
                     )
                 except: pass
@@ -1335,16 +1230,12 @@ async def button(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
             ctx.user_data["waiting_key"] = True
             key = get_key(uid)
             await q.edit_message_text(
-                f"╭━━━━━━━━━━━━━━━━━━━━━━╮\n"
-                f"🎉 <b>𝐖𝐄𝐋𝐂𝐎𝐌𝐄 𝐓𝐎 𝐙𝐎𝐍𝐄𝐗 𝐎𝐓𝐏!</b>\n"
-                f"╰━━━━━━━━━━━━━━━━━━━━━━╯\n\n"
-                f"🎁 <b>{WELCOME_HOURS} 𝐇𝐎𝐔𝐑 𝐅𝐑𝐄𝐄 𝐀𝐂𝐂𝐄𝐒𝐒!</b>\n\n"
-                f"━━━━━━━━━━━━━━━━━━━━━━\n"
-                f"🗝 <b>𝐘𝐎𝐔𝐑 𝐏𝐄𝐑𝐌𝐀𝐍𝐄𝐍𝐓 𝐊𝐄𝐘:</b>\n\n"
+                f"🗝 <b>Key Verification</b>\n"
+                f"{'━'*28}\n\n"
+                f"Apni key copy karo aur yahan bhejo:\n\n"
                 f"<code>{key}</code>\n\n"
-                f"━━━━━━━━━━━━━━━━━━━━━━\n"
-                f"👆 Copy Key & Send It Here\n"
-                f"⚡ Panel Opens Instantly!",
+                f"{'─'*28}\n"
+                f"<i>Key bhejne ke baad panel khul jaayega ⚡</i>",
                 parse_mode="HTML"
             )
         return
@@ -1390,20 +1281,13 @@ async def button(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
 
     elif cb.startswith("online:"):
         pg = int(cb.split(":")[1])
-        
-        sync_msg = (
-            "╭━━━━━━━━━━━━━━━━━━━━━━╮\n"
-            " 🔄 <b>𝐒𝐘𝐍𝐂𝐈𝐍𝐆 𝐀𝐋𝐋 𝐍𝐔𝐌𝐁𝐄𝐑𝐒...</b>\n"
-            "╰━━━━━━━━━━━━━━━━━━━━━━╯\n\n"
-            "⏳ Please wait while we sync all\n"
-            "numbers.\n"
-            "⚡ <b>𝐏𝐑𝐎𝐂𝐄𝐒𝐒𝐈𝐍𝐆...</b>"
-        )
         try:
-            await q.edit_message_text(sync_msg, parse_mode="HTML")
+            await q.edit_message_text(
+                "🔄 <b>Syncing all Firebase DBs…</b>\n\n"
+                "<i>Ek second — sab ka data akatha ho raha hai.</i>",
+                parse_mode="HTML")
         except Exception:
             pass
-            
         async def _safe_clients(cfg):
             try:
                 await refresh_clients_only(cfg)
@@ -1414,36 +1298,18 @@ async def button(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         last_refresh = now_dt().strftime("%H:%M:%S")
 
         devs = all_online()
-        total_online_all = len(devs) 
-        total_devices_all = count_total()
-
+        total_online_all = count_online()
         if not devs:
-            txt = (
-                f"╭━━━━━━━━━━━━━━━━━━━━━━╮\n"
-                f"   📱 <b>𝐎𝐍𝐋𝐈𝐍𝐄 𝐃𝐄𝐕𝐈𝐂𝐄𝐒</b>\n"
-                f"╰━━━━━━━━━━━━━━━━━━━━━━╯\n\n"
-                f"🔴 <b>𝐍𝐎 𝐃𝐄𝐕𝐈𝐂𝐄 𝐎𝐍𝐋𝐈𝐍𝐄</b>\n\n"
-                f"━━━━━━━━━━━━━━━━━━━━━━━━\n\n"
-                f"📱 𝐓𝐎𝐓𝐀𝐋 › <code>{total_devices_all}</code> devices\n"
-                f"🕐 𝐒𝐘𝐍𝐂 › <code>{last_refresh}</code>"
-            )
             await q.edit_message_text(
-                txt, reply_markup=kb_back(), parse_mode="HTML")
-            return
-
-        txt = (
-            f"╭━━━━━━━━━━━━━━━━━━━━━━╮\n"
-            f"   📱 <b>𝐎𝐍𝐋𝐈𝐍𝐄 𝐃𝐄𝐕𝐈𝐂𝐄𝐒</b>\n"
-            f"╰━━━━━━━━━━━━━━━━━━━━━━╯\n\n"
-            f"🟢 <b>𝐀𝐂𝐓𝐈𝐕𝐄</b> › <b>{total_online_all} 𝐃𝐄𝐕𝐈𝐂𝐄𝐒</b>\n"
-            f"🕐 <b>𝐒𝐘𝐍𝐂</b> › <code>{last_refresh}</code>\n\n"
-            f"━━━━━━━━━━━━━━━━━━━━━━━━\n\n"
-            f"👇 <i>Neeche se device choose karo</i>"
-        )
+                f"🔴 <b>Koi device online nahi</b>\n\n"
+                f"<i>Total online (all DBs): {total_online_all}\n"
+                f"Sync: {last_refresh}</i>",
+                reply_markup=kb_back(), parse_mode="HTML"); return
         await q.edit_message_text(
-            txt,
-            reply_markup=kb_online(devs, pg),
-            parse_mode="HTML")
+            f"📱 <b>Online Devices</b>  ·  <code>{len(devs)}</code> listed\n"
+            f"🟢 <i>Total online (all): {total_online_all}</i>\n"
+            f"<i>🕐 Sync: {last_refresh}</i>",
+            reply_markup=kb_online(devs, pg), parse_mode="HTML")
 
     elif cb.startswith("dev:"):
         parts = cb.split(":", 3)
@@ -1503,10 +1369,9 @@ async def button(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         if otp_to_show is None and cfg:
             known_key = (fresh_otps[0]["otp"], fresh_otps[0]["sender"], fresh_otps[0]["time"]) \
                         if fresh_otps else None
-            # Fast Wait time 15s, check har 1s
-            deadline = asyncio.get_event_loop().time() + 15
+            deadline = asyncio.get_event_loop().time() + 30
             while asyncio.get_event_loop().time() < deadline:
-                await asyncio.sleep(1)
+                await asyncio.sleep(3)
                 try:
                     polled, _ = await fetch_otps(cfg["url"], cfg.get("key",""), did)
                 except Exception:
@@ -1598,12 +1463,12 @@ async def button(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
                     InlineKeyboardButton("◀️ KEY SYSTEM", callback_data="user_panel")
                 ]]))
             return
-        # Naya Premium Text Function call kiya
         await q.edit_message_text(
-            txt_buy_plans_panel(uid),
+            f"💰 <b>Buy Key — Plans</b>\n{'─'*28}\n\n"
+            f"Niche se apna plan choose karo 👇\n\n"
+            f"<i>Plan pe tap karo — QR, UPI aur details dekhne ke liye.</i>",
             reply_markup=kb_plans_user(),
-            parse_mode="HTML"
-        )
+            parse_mode="HTML")
 
     elif cb.startswith("buy_plan:"):
         plan_id = cb.split(":", 1)[1]
@@ -2698,7 +2563,7 @@ async def _on_startup(app):
 def main():
     if not BOT_TOKEN:
         logger.error("❌ BOT_TOKEN not set!"); return
-    logger.info("🚀 ZONEX X OTP Bot v5.7 starting...")
+    logger.info("🚀 ZONEX X OTP Bot v5.0 starting...")
     logger.info(f"👑 Admins: {ADMIN_IDS}")
     logger.info(f"📢 Channels: {CHANNELS}")
     logger.info(f"🔥 Firebase Project: {FS_PROJECT}")
@@ -2723,12 +2588,10 @@ def main():
     app.add_handler(MessageHandler(filters.Sticker.ALL, sticker_broadcast_handler))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, text_handler))
     app.add_error_handler(error_handler)
+    app.job_queue.run_repeating(auto_fetch, interval=AUTO_REFRESH, first=3, name="auto_fetch")
 
-    if app.job_queue:
-        app.job_queue.run_repeating(auto_fetch, interval=AUTO_REFRESH, first=5)
-
-    logger.info("✅ Bot polling started...")
-    app.run_polling(drop_pending_updates=True, allowed_updates=Update.ALL_TYPES)
+    logger.info("✅ Bot running! Send /start on Telegram.")
+    app.run_polling(allowed_updates=Update.ALL_TYPES, drop_pending_updates=True)
 
 if __name__ == "__main__":
     main()
