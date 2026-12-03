@@ -3,9 +3,9 @@
 #!/usr/bin/env python3
 """
 ╔══════════════════════════════════════════╗
-║        ZONEX X OTP BOT v9.1              ║
+║     ZONEX MILITARY OTP BOT v9.1          ║
 ║  FIX: Only Real OTP Alerts + Full Phone  ║
-║  + Device Name in Group Alert            ║
+║  + Device Name + No Duplicate Numbers    ║
 ╚══════════════════════════════════════════╝
 """
 
@@ -580,10 +580,46 @@ async def refresh_all(bot=None):
         logger.info(f"✅ Refresh done | {last_refresh}")
 
 # ─── Counters ────────────────────────────────────────────────────────────────
-def count_online() -> int: return sum(1 for dm in device_cache.values() for d in dm.values() if d.get("online"))
-def count_total() -> int: return sum(len(dm) for dm in device_cache.values())
-def count_otps() -> int: return sum(len(ol) for om in otp_cache.values() for ol in om.values())
-def all_online() -> list: return [(lb, did, info) for lb, dm in device_cache.items() for did, info in dm.items() if info.get("online")]
+def count_online() -> int:
+    return sum(1 for dm in device_cache.values() for d in dm.values() if d.get("online"))
+
+def count_total() -> int:
+    return sum(len(dm) for dm in device_cache.values())
+
+def count_otps() -> int:
+    return sum(len(ol) for om in otp_cache.values() for ol in om.values())
+
+def all_online() -> list:
+    """Online devices with duplicate phones removed (same number only once)."""
+    seen_phones = set()
+    result = []
+    # Collect all online first
+    raw = [
+        (lb, did, info)
+        for lb, dm in device_cache.items()
+        for did, info in dm.items()
+        if info.get("online")
+    ]
+    # Sort: phones first, then by phone number
+    raw.sort(key=lambda x: (0 if (x[2].get("phone") or "—") != "—" else 1, str(x[2].get("phone") or ""), x[1]))
+    
+    for lb, did, info in raw:
+        ph = info.get("phone") or "—"
+        if ph != "—":
+            # Normalize for comparison (last 10 digits)
+            key = re.sub(r"\D", "", ph)[-10:]
+            if key in seen_phones:
+                continue
+            seen_phones.add(key)
+        else:
+            # No phone → unique by device id
+            key = f"{lb}:{did}"
+            if key in seen_phones:
+                continue
+            seen_phones.add(key)
+        result.append((lb, did, info))
+    return result
+
 def resolve_label(esc: str) -> str:
     for cfg in data["firebase_configs"]:
         if cfg["label"].replace(":", "_") == esc or cfg["label"] == esc: return cfg["label"]
@@ -1057,7 +1093,18 @@ async def button(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
             await q.edit_message_text(f"╭━━━━━━━━━━━━━━━━━━━━━━╮\n   📱 <b>𝐎𝐍𝐋𝐈𝐍𝐄 𝐃𝐄𝐕𝐈𝐂𝐄𝐒</b>\n╰━━━━━━━━━━━━━━━━━━━━━━╯\n\n🔴 <b>𝐍𝐎 𝐃𝐄𝐕𝐈𝐂𝐄 𝐎𝐍𝐋𝐈𝐍𝐄</b>\n\n━━━━━━━━━━━━━━━━━━━━━━━━\n\n📱 𝐓𝐎𝐓𝐀𝐋 › <code>{count_total()}</code>", reply_markup=kb_back(), parse_mode="HTML")
             return
 
-        await q.edit_message_text(f"╭━━━━━━━━━━━━━━━━━━━━━━╮\n   📱 <b>𝐎𝐍𝐋𝐈𝐍𝐄 𝐃𝐄𝐕𝐈𝐂𝐄𝐒</b>\n╰━━━━━━━━━━━━━━━━━━━━━━╯\n\n🟢 <b>𝐀𝐂𝐓𝐈𝐕𝐄</b> › <b>{count_online()} 𝐃𝐄𝐕𝐈𝐂𝐄𝐒</b>\n🕐 <b>𝐒𝐘𝐍𝐂</b> › <code>{last_refresh}</code>\n\n━━━━━━━━━━━━━━━━━━━━━━━━\n\n👇 <i>Neeche se device choose karo</i>", reply_markup=kb_online(devs, pg), parse_mode="HTML")
+        # Unique devices (duplicate phones removed)
+        await q.edit_message_text(
+            f"╭━━━━━━━━━━━━━━━━━━━━━━╮\n"
+            f"   📱 <b>𝐎𝐍𝐋𝐈𝐍𝐄 𝐃𝐄𝐕𝐈𝐂𝐄𝐒</b>\n"
+            f"╰━━━━━━━━━━━━━━━━━━━━━━╯\n\n"
+            f"🟢 <b>𝐀𝐂𝐓𝐈𝐕𝐄</b> › <b>{len(devs)} 𝐃𝐄𝐕𝐈𝐂𝐄𝐒</b>\n"
+            f"🕐 <b>𝐒𝐘𝐍𝐂</b> › <code>{last_refresh}</code>\n\n"
+            f"━━━━━━━━━━━━━━━━━━━━━━━━\n\n"
+            f"👇 <i>Neeche se device choose karo</i>",
+            reply_markup=kb_online(devs, pg),
+            parse_mode="HTML"
+        )
 
     elif cb.startswith("dev:"):
         parts = cb.split(":", 3); lb = resolve_label(parts[1]); did = parts[2]; page = int(parts[3]) if len(parts) > 3 else 0
