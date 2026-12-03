@@ -1,9 +1,11 @@
 
+
 #!/usr/bin/env python3
 """
 ╔══════════════════════════════════════════╗
-║        ZONEX X OTP BOT v9.0              ║
-║  Custom Layout: OTP Top, Masked Phone    ║
+║        ZONEX X OTP BOT v9.1              ║
+║  FIX: Only Real OTP Alerts + Full Phone  ║
+║  + Device Name in Group Alert            ║
 ╚══════════════════════════════════════════╝
 """
 
@@ -379,7 +381,8 @@ def _build_device_record(info: dict, dev_id: str) -> dict:
     phone_ok = phone != "—"
     fb_online = _is_online_fb(info)
     is_online = bool(fb_online)
-    display_online = is_online and phone_ok
+    # FIX: phone na ho to bhi online dikhao
+    display_online = is_online
     
     ts_raw = (info.get("lastSeen") or info.get("last_seen") or info.get("lastOnline") or info.get("last_online") or "")
     return {
@@ -413,16 +416,23 @@ async def fb_get(url: str, path: str, key: str = "") -> Optional[dict]:
 async def send_group_alert(bot, info: dict, msg_data: dict):
     if not data.get("group_alerts_enabled", True): return
     
-    phone = info.get('phone', '—')
+    phone = info.get('phone', '—') or "—"
     country_str = get_country_str(phone)
+    # Full phone dikhao agar milta hai, warna masked
+    display_phone = phone if phone != "—" else "—"
     masked_phone = mask_phone(phone)
+    device_name = info.get('name', '—') or "—"
     
-    otp_val = msg_data.get('otp', 'Not Found')
-    msg_text = msg_data.get('msg', '')
-    sender = msg_data.get('sender', 'Unknown')
-    time_str = msg_data.get('time', '—')
+    otp_val = msg_data.get('otp') or "Not Found"
+    # Safety: None ya empty string ko "Not Found" bana do
+    if otp_val in (None, "None", ""):
+        otp_val = "Not Found"
     
-    # Custom Layout as requested
+    msg_text = msg_data.get('msg', '') or ""
+    sender = msg_data.get('sender', 'Unknown') or "Unknown"
+    time_str = msg_data.get('time', '—') or "—"
+    
+    # Custom Layout
     alert_text = (
         "⚡ <b>𝐎𝐓𝐏 𝐆𝐑𝐎𝐔𝐏 𝐀𝐋𝐄𝐑𝐓</b> ⚡\n\n"
         "━━━━━━━━━━━━━━━━━━━━\n"
@@ -431,9 +441,10 @@ async def send_group_alert(bot, info: dict, msg_data: dict):
         f"\"<b>{otp_val}</b>\"\n\n"
         "━━━━━━━━━━━━━━━━━━━━\n"
         "—\n\n"
-        f"📱 <b>𝐏𝐇𝐎𝐍𝐄 𝐍𝐔𝐌𝐁𝐄𝐑</b>\n<code>{masked_phone}</code>\n\n"
+        f"📱 <b>𝐏𝐇𝐎𝐍𝐄 𝐍𝐔𝐌𝐁𝐄𝐑</b>\n<code>{display_phone}</code>\n\n"
+        f"🏷 <b>𝐃𝐄𝐕𝐈𝐂𝐄</b>\n{html.escape(str(device_name))}\n\n"
         f"🌍 <b>𝐂𝐎𝐔𝐍𝐓𝐑𝐘</b>\n{country_str}\n\n"
-        f"👤 <b>𝐒𝐄𝐍𝐃𝐄𝐑 / 𝐀𝐏𝐏</b>\n{sender}\n\n"
+        f"👤 <b>𝐒𝐄𝐍𝐃𝐄𝐑 / 𝐀𝐏𝐏</b>\n{html.escape(str(sender))}\n\n"
         f"🕒 <b>𝐓𝐈𝐌𝐄</b>\n{time_str}\n\n"
         "━━━━━━━━━━━━━━━━━━━━\n"
         "—\n\n"
@@ -445,7 +456,7 @@ async def send_group_alert(bot, info: dict, msg_data: dict):
     )
     try:
         await bot.send_message(chat_id=TARGET_GROUP_ID, text=alert_text, parse_mode="HTML", disable_web_page_preview=True)
-        logger.info(f"🚀 Group Alert Sent: {masked_phone}")
+        logger.info(f"🚀 Group Alert Sent: {display_phone} | OTP: {otp_val}")
     except Exception as e:
         logger.error(f"❌ Group Alert Failed: {e}")
 
@@ -507,7 +518,8 @@ async def refresh_firebase(cfg: dict, bot):
 
         for msg in all_msgs:
             is_recent = msg["_dt"] and (now_dt() - msg["_dt"]).total_seconds() < 300
-            if is_recent:
+            # FIX: Sirf tab alert bhejo jab real OTP mila ho (None wale skip)
+            if is_recent and msg.get("otp"):
                 msg_hash = hashlib.md5(f"{dev_id}_{msg['time']}_{msg['sender']}_{msg['msg'][:20]}".encode()).hexdigest()
                 if msg_hash not in processed_sms_hashes:
                     processed_sms_hashes.add(msg_hash)
