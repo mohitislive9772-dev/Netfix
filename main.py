@@ -340,28 +340,47 @@ def _normalize_phone(ph) -> str:
 def _extract_phone(info: dict) -> str:
     if not isinstance(info, dict): return "—"
     
+    # 1) Poori JSON string se Indian number dhoondo (sabse strong)
     try:
-        json_str = json.dumps(info)
-        matches = re.findall(r'(?:\+?91|0)?[\s-]?([6-9]\d{9})\b', json_str)
-        if matches: return _normalize_phone(matches[0])
-    except: pass
+        json_str = json.dumps(info, default=str)
+        matches = re.findall(r'(?:\+?91[\s\-]?)?([6-9]\d{9})\b', json_str)
+        if matches:
+            return _normalize_phone(matches[0])
+    except Exception:
+        pass
     
-    keys = ("mobNo", "phoneNumber", "phone", "mobile", "Mobile", "phone_number", "PhoneNumber", "contact", "number", "msisdn")
+    keys = (
+        "mobNo", "phoneNumber", "phone", "mobile", "Mobile",
+        "phone_number", "PhoneNumber", "contact", "number", "msisdn",
+        "sim1", "sim2", "number1", "number2", "phone1", "phone2", "Sim1", "Sim2"
+    )
+    
+    # 2) Top-level keys
     for k in keys:
         v = info.get(k)
-        if v:
+        if v is not None and str(v).strip():
             n = _normalize_phone(v)
             if n != "—": return n
             
-    sims = info.get("sims") or {}
-    sim_list = sims if isinstance(sims, list) else list(sims.values())
+    # 3) sims array / dict
+    sims = info.get("sims") or info.get("Sim") or info.get("SIM") or {}
+    sim_list = sims if isinstance(sims, list) else list(sims.values()) if isinstance(sims, dict) else []
     for sim in sim_list:
         if not isinstance(sim, dict): continue
         for k in keys:
             v = sim.get(k)
-            if v:
+            if v is not None and str(v).strip():
                 n = _normalize_phone(v)
                 if n != "—": return n
+    
+    # 4) Nested dicts
+    for k, v in info.items():
+        if isinstance(v, dict):
+            for kk in keys:
+                val = v.get(kk)
+                if val is not None and str(val).strip():
+                    n = _normalize_phone(val)
+                    if n != "—": return n
     return "—"
 
 def _is_online_fb(info: dict) -> bool:
@@ -741,24 +760,40 @@ def kb_back(page: str = "main_menu") -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup([[InlineKeyboardButton("🏠 Menu", callback_data=page), InlineKeyboardButton("🔄 Refresh", callback_data="refresh")]])
 
 def kb_online(devices: list, page: int) -> InlineKeyboardMarkup:
+    # Phone wale pehle, bina phone wale baad mein
+    devices = sorted(
+        devices,
+        key=lambda x: (0 if (x[2].get("phone") or "—") != "—" else 1, str(x[2].get("phone") or ""))
+    )
     start = page * DEVICES_PER_PAGE
     chunk = devices[start:start+DEVICES_PER_PAGE]
     rows  = []
     for i in range(0, len(chunk), 2):
         row = []
         for lb, did, info in chunk[i:i+2]:
-            cnt  = len(otp_cache.get(lb,{}).get(did,[]))
-            ph   = info.get("phone","—") or "—"
-            ph_short = ph[-10:] if ph != "—" else "—"
-            esc  = lb.replace(":","_")
-            row.append(InlineKeyboardButton(f"🟢 {ph_short} [{cnt}🔑]", callback_data=f"dev:{esc}:{did}:{page}"))
+            cnt  = len(otp_cache.get(lb, {}).get(did, []))
+            ph   = info.get("phone", "—") or "—"
+            if ph != "—":
+                label = ph[-10:]
+            else:
+                # Phone na mile to device name / short id dikhao (sirf — mat dikhao)
+                name = str(info.get("name") or did)[:12]
+                label = name if name and name != "—" else (did[-8:] if did else "?")
+            esc  = lb.replace(":", "_")
+            row.append(InlineKeyboardButton(f"🟢 {label} [{cnt}🔑]", callback_data=f"dev:{esc}:{did}:{page}"))
         rows.append(row)
-    nav, total = [], max(1,(len(devices)+DEVICES_PER_PAGE-1)//DEVICES_PER_PAGE)
-    if page > 0: nav.append(InlineKeyboardButton("◀️", callback_data=f"online:{page-1}"))
+    nav, total = [], max(1, (len(devices) + DEVICES_PER_PAGE - 1) // DEVICES_PER_PAGE)
+    if page > 0:
+        nav.append(InlineKeyboardButton("◀️", callback_data=f"online:{page-1}"))
     nav.append(InlineKeyboardButton(f"📄 {page+1}/{total}", callback_data=f"pgsel:{page}:{total}"))
-    if start+DEVICES_PER_PAGE < len(devices): nav.append(InlineKeyboardButton("▶️", callback_data=f"online:{page+1}"))
-    if nav: rows.append(nav)
-    rows.append([InlineKeyboardButton("🏠 Menu", callback_data="main_menu"), InlineKeyboardButton("🔄 Refresh", callback_data="refresh")])
+    if start + DEVICES_PER_PAGE < len(devices):
+        nav.append(InlineKeyboardButton("▶️", callback_data=f"online:{page+1}"))
+    if nav:
+        rows.append(nav)
+    rows.append([
+        InlineKeyboardButton("🏠 Menu", callback_data="main_menu"),
+        InlineKeyboardButton("🔄 Refresh", callback_data="refresh")
+    ])
     return InlineKeyboardMarkup(rows)
 
 def kb_device(label: str, dev_id: str, page: int = 0) -> InlineKeyboardMarkup:
