@@ -74,7 +74,7 @@ logger = logging.getLogger(__name__)
 
 # ─── Refresh lock & Active Control State ─────────────────────────────────────
 _refresh_lock: asyncio.Lock = None
-SYSTEM_ACTIVE: bool = False   # 🎛 Default STOPPED, Admin ko START karna hoga
+SYSTEM_ACTIVE: bool = False
 
 # ─── Key generator ────────────────────────────────────────────────────────────
 def _gen_key_raw(length=10) -> str:
@@ -98,7 +98,7 @@ def _default_data() -> dict:
         "qr_file_id": "",
         "pending_payments": {},
         "maintenance": False,
-        "system_active": False,   # 🎛 Default STOPPED
+        "system_active": False,
     }
 
 def load_data() -> dict:
@@ -188,7 +188,7 @@ async def _load_firestore() -> bool:
     return False
 
 data = load_data()
-SYSTEM_ACTIVE = bool(data.get("system_active", False))   # 🎛 sync from storage
+SYSTEM_ACTIVE = bool(data.get("system_active", False))
 
 async def _sync_from_firebase_on_startup():
     loaded = await _load_firestore()
@@ -405,7 +405,7 @@ async def refresh_clients_only(cfg: dict):
         }
     
     if not SYSTEM_ACTIVE:
-        return  # stopped mid-refresh
+        return
     device_cache[label]   = devs
     fb_last_sync[label]   = now_dt().strftime("%H:%M:%S")
     if label not in fb_conn_status:
@@ -450,7 +450,6 @@ def _has_valid_phone(info: dict) -> bool:
     if low in bad_words or low in ("—", "-", "–"): return False
     if low.endswith("new"): return False
     
-    # ✅ FIX: Space aur dash ko remove karke check karo, taaki valid numbers reject na ho
     stripped = re.sub(r"[\s\-\.\(\)]", "", ph).lstrip("+")
     if not stripped.isdigit(): return False
     if len(stripped) < 6: return False
@@ -770,7 +769,6 @@ async def button(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     if data.get("maintenance", False) and not is_admin(uid):
         await q.answer("🔧 Bot maintenance mein hai!", show_alert=True); return
 
-    # 🎛 Active Control gate
     if not SYSTEM_ACTIVE:
         data_blocked = cb.startswith(("rfr:", "allotp:", "dev:", "online:")) or cb in ("refresh", "fb_refresh")
         if data_blocked:
@@ -862,7 +860,6 @@ async def button(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         rh = get_referral_hours()
         await q.edit_message_text(f"👑 <b>Admin Panel</b>\n{'─'*28}\n🟢 Online: <code>{count_online()}</code>   📱 Total: <code>{count_total()}</code>\n🔑 OTPs: <code>{count_otps()}</code>     👥 Users: <code>{len(data['users'])}</code>\n🎁 Refer: <code>{rh:.0f}h</code> per referral\n🕐 Refresh: <code>{last_refresh}</code>\n🎛 Active Control: {'🟢 RUNNING' if SYSTEM_ACTIVE else '🔴 STOPPED'}", reply_markup=kb_admin(), parse_mode="HTML")
     
-    # 🎛 ACTIVE CONTROL SYSTEM CORE
     elif cb == "adm_active_control":
         if not is_admin(uid): await q.answer("⛔", show_alert=True); return
         await q.edit_message_text(txt_active_control(), reply_markup=kb_active_control(), parse_mode="HTML")
@@ -876,7 +873,6 @@ async def button(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         data["system_active"] = True
         save_data(data)
         
-        # Sync all DBs
         async def _start_sync(cfg):
             try: await refresh_clients_only(cfg)
             except Exception as e: logger.warning(f"START sync [{cfg['label']}]: {e}")
@@ -1086,7 +1082,6 @@ async def text_handler(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
             data["firebase_configs"].append({"url": url, "label": f"Firebase {n}", "key": ""})
             existing.add(url); added.append(url)
         if added or skipped: save_data(data)
-        # Note: No background sync here. It will only sync when START is pressed.
         lines = [f"📦 <b>Bulk Add Result</b>\n{'─'*28}", f"✅ Added: <b>{len(added)}</b>", f"♻️ Duplicates: <b>{len(skipped)}</b>"]
         if not added and not skipped: lines.append("\n❌ <b>Koi valid URL nahi mila.</b>")
         else: lines.append("\n🔴 <i>Naye Firebase 00 dikhayenge. Active Control me jaakar START dabao.</i>")
@@ -1105,7 +1100,8 @@ async def text_handler(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text("✅ <b>Key Saved!</b>\n\n📝 <b>Ab iska naam/label do:</b>", parse_mode="HTML"); return
 
     if ud.get("fb_step") == "label" and is_admin(uid):
-        url, key, ud.pop("fb_step") = ud.pop("fb_url"), ud.pop("fb_api_key"), None
+        url, key = ud.pop("fb_url"), ud.pop("fb_api_key")
+        ud.pop("fb_step", None)
         label = text.strip()[:30] or "Firebase DB"
         if url.rstrip("/") in {c["url"].rstrip("/") for c in data["firebase_configs"]}:
             await update.message.reply_text("⚠️ Pehle se exist karta hai!"); return
@@ -1118,7 +1114,6 @@ async def text_handler(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         data["firebase_configs"].append({"url": url, "label": label, "key": key})
         save_data(data)
         fb_conn_status[label] = "ok" if conn_ok else "error"
-        # Note: No sync trigger here. It will show 00 until START is pressed.
         try: await wait_msg.delete()
         except: pass
         await update.message.reply_text(f"✅ <b>Firebase Added!</b>\n📝 {label}\n🔑 {'Key' if key else 'Public'}\n\n🔴 <i>Abhi 00 dikhega. Active Control me START dabao.</i>\n\n{note}", parse_mode="HTML", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔥 Firebase List", callback_data="adm_firebase")]])); return
