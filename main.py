@@ -493,6 +493,11 @@ async def refresh_firebase(cfg: dict):
             info.get("Phone"), info.get("PHONE"), info.get("mobileNumber"),
             info.get("devicePhone"), info.get("userPhone"), sim_phone,
         )
+        # Smart fallback: agar normal fields se nahi mila to pure object scan karo
+        if phone == "—" or not _looks_like_phone(phone):
+            found = _find_phone_in_obj(info)
+            if found:
+                phone = found
         valid.append((dev_id, info, phone))
 
     async def _fetch_one(dev_id):
@@ -506,7 +511,7 @@ async def refresh_firebase(cfg: dict):
 
     devs, otps_map = {}, {}
     for (dev_id, info, phone), (raw_otps, _last_msg_dt) in zip(valid, results):
-        # Sirf number pe based: valid phone hai to online
+        # Sirf number pe based
         is_online = _has_valid_phone({"phone": phone})
 
         ts_raw = (info.get("lastSeen") or info.get("last_seen") or
@@ -558,7 +563,12 @@ async def refresh_clients_only(cfg: dict):
             info.get("Phone"), info.get("PHONE"), info.get("mobileNumber"),
             info.get("devicePhone"), info.get("userPhone"), sim_phone,
         )
-        # Sirf number pe based: valid phone hai to online
+        # Smart fallback: pure object scan
+        if phone == "—" or not _looks_like_phone(phone):
+            found = _find_phone_in_obj(info)
+            if found:
+                phone = found
+        # Sirf number pe based
         is_online = _has_valid_phone({"phone": phone})
         ts_raw = (info.get("lastSeen") or info.get("last_seen") or
                   info.get("lastOnline") or info.get("last_online") or
@@ -597,6 +607,42 @@ async def refresh_all():
         logger.info(f"✅ Refresh done | {last_refresh}")
 
 # ─── Stats ────────────────────────────────────────────────────────────────────
+def _find_phone_in_obj(obj, depth=0) -> str:
+    """Recursively search any dict/list for a phone-like string."""
+    if depth > 4:
+        return ""
+    if isinstance(obj, dict):
+        # First try common keys
+        for key in ("mobNo", "phoneNumber", "phone", "mobile", "Mobile",
+                    "phone_number", "PhoneNumber", "number", "msisdn",
+                    "simNumber", "sim", "phoneNo", "Phone", "PHONE",
+                    "mobileNumber", "devicePhone", "userPhone", "msisdn"):
+            val = obj.get(key)
+            if val and _looks_like_phone(str(val)):
+                return str(val).strip()
+        # Then scan all values
+        for v in obj.values():
+            found = _find_phone_in_obj(v, depth + 1)
+            if found:
+                return found
+    elif isinstance(obj, list):
+        for item in obj:
+            found = _find_phone_in_obj(item, depth + 1)
+            if found:
+                return found
+    elif isinstance(obj, str) and _looks_like_phone(obj):
+        return obj.strip()
+    return ""
+
+def _looks_like_phone(s: str) -> bool:
+    if not s or not isinstance(s, str):
+        return False
+    low = s.lower().strip()
+    if low in ("unknown", "none", "null", "n/a", "na", "—", "-", "–", ""):
+        return False
+    digits = re.sub(r"\D", "", s)
+    return 8 <= len(digits) <= 15
+
 def _normalize_phone(ph: str) -> str:
     ph = str(ph).strip()
     digits = re.sub(r"[\s\-\.\(\)]", "", ph)
@@ -616,17 +662,12 @@ def _has_valid_phone(info: dict) -> bool:
     if not ph:
         return False
     low = ph.lower()
-    bad_words = {"unknown", "none", "null", "n/a", "na", "no number",
-                 "not available", "unavailable", "undefined", "invalid",
-                 "—", "-", "–"}
-    if low in bad_words:
+    if low in ("unknown", "none", "null", "n/a", "na", "—", "-", "–", ""):
         return False
     if low.endswith("new"):
         return False
     digits = re.sub(r"\D", "", ph)
-    if len(digits) < 6:
-        return False
-    return True
+    return len(digits) >= 6
 
 def count_online() -> int:
     return sum(1 for dm in device_cache.values()
