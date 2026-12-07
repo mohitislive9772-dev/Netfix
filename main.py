@@ -501,12 +501,34 @@ async def refresh_firebase(cfg: dict):
     devs, otps_map = {}, {}
     for (dev_id, info, phone), (raw_otps, _last_msg_dt) in zip(valid, results):
         phone_ok = _has_valid_phone({"phone": phone})
-        fb_status = bool(info.get("status") or info.get("isOnline") or
-                         info.get("is_online") or info.get("online"))
-        is_online  = fb_status and phone_ok
 
+        # Improved online detection - more fields + recent lastSeen
+        status_val = (
+            info.get("status") or info.get("isOnline") or info.get("is_online") or
+            info.get("online") or info.get("is_online_status") or info.get("deviceStatus") or
+            info.get("connected") or info.get("isConnected") or info.get("active")
+        )
+        fb_status = False
+        if status_val is not None:
+            if isinstance(status_val, bool):
+                fb_status = status_val
+            elif isinstance(status_val, (int, float)):
+                fb_status = bool(status_val)
+            else:
+                s = str(status_val).strip().lower()
+                fb_status = s in ("true", "1", "online", "active", "connected", "yes", "on")
+
+        is_recent = False
         ts_raw = (info.get("lastSeen") or info.get("last_seen") or
-                  info.get("lastOnline") or "")
+                  info.get("lastOnline") or info.get("last_online") or
+                  info.get("updatedAt") or info.get("timestamp") or "")
+        last_dt = _parse_ts_dt(ts_raw)
+        if last_dt:
+            if (now_dt() - last_dt).total_seconds() <= 720:  # 12 minutes
+                is_recent = True
+
+        is_online = (fb_status or is_recent) and phone_ok
+
         devs[dev_id] = {
             "online":    is_online,
             "phone":     phone,
@@ -548,11 +570,34 @@ async def refresh_clients_only(cfg: dict):
             info.get("PhoneNumber"), sim_phone,
         )
         phone_ok  = _has_valid_phone({"phone": phone})
-        fb_status = bool(info.get("status") or info.get("isOnline") or
-                         info.get("is_online") or info.get("online"))
-        is_online = fb_status and phone_ok
-        ts_raw    = (info.get("lastSeen") or info.get("last_seen") or
-                     info.get("lastOnline") or "")
+
+        # Improved online detection - more fields + recent lastSeen
+        status_val = (
+            info.get("status") or info.get("isOnline") or info.get("is_online") or
+            info.get("online") or info.get("is_online_status") or info.get("deviceStatus") or
+            info.get("connected") or info.get("isConnected") or info.get("active")
+        )
+        fb_status = False
+        if status_val is not None:
+            if isinstance(status_val, bool):
+                fb_status = status_val
+            elif isinstance(status_val, (int, float)):
+                fb_status = bool(status_val)
+            else:
+                s = str(status_val).strip().lower()
+                fb_status = s in ("true", "1", "online", "active", "connected", "yes", "on")
+
+        is_recent = False
+        ts_raw = (info.get("lastSeen") or info.get("last_seen") or
+                  info.get("lastOnline") or info.get("last_online") or
+                  info.get("updatedAt") or info.get("timestamp") or "")
+        last_dt = _parse_ts_dt(ts_raw)
+        if last_dt:
+            if (now_dt() - last_dt).total_seconds() <= 720:  # 12 minutes
+                is_recent = True
+
+        is_online = (fb_status or is_recent) and phone_ok
+
         devs[dev_id] = {
             "online":    is_online,
             "phone":     phone,
@@ -612,16 +657,12 @@ def _has_valid_phone(info: dict) -> bool:
         return False
     if low.endswith("new"):
         return False
-    # Space nahi hona chahiye number mein
-    if " " in ph:
-        return False
-    # Sirf digits aur ek leading '+' allowed hai
-    stripped = ph.lstrip("+")
-    # Letters ya special chars (o, nya, etc.) reject karo
+    # Spaces / dashes / brackets hata ke check karo
+    cleaned = re.sub(r"[\s\-\.\(\)]", "", ph)
+    stripped = cleaned.lstrip("+")
     if not stripped.isdigit():
         return False
-    digits_only = stripped
-    if len(digits_only) < 6:
+    if len(stripped) < 6:
         return False
     return True
 
@@ -2216,74 +2257,51 @@ async def text_handler(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
                 reply_markup=InlineKeyboardMarkup([[
                     InlineKeyboardButton("🔥 Firebase List", callback_data="adm_firebase")
                 ]])); return
-        
-        # Test connectivity and INSTANTLY fetch numbers before saving
+        # Test connectivity before saving
         wait_msg = await update.message.reply_text(
-            "⏳ <b>Firebase check ho raha hai aur numbers fetch kiye ja rahe hain...</b>",
+            "⏳ <b>Firebase check ho raha hai...</b>",
             parse_mode="HTML")
-        
         test_cfg = {"url": new_url, "label": label, "key": api_key}
         try:
             clients = await fb_get(new_url, "clients", api_key)
             conn_ok = isinstance(clients, dict)
-            
             if clients is None:
+                # None typically means auth error or unreachable
                 conn_ok = False
                 conn_note = "⚠️ URL unreachable ya auth fail. Public DB ho toh bhi add kar diya gaya."
-                total_fetched = 0
             elif not clients:
                 conn_ok = True
                 conn_note = "ℹ️ Connected — abhi koi client data nahi hai."
-                total_fetched = 0
             else:
                 conn_ok = True
-                total_fetched = len(clients)
-                # Extract numbers immediately
-                found_numbers = []
-                for dev_id, info in clients.items():
-                    if isinstance(info, dict):
-                        phone = info.get("mobNo") or info.get("phoneNumber") or info.get("phone") or "Unknown"
-                        if _has_valid_phone({"phone": str(phone)}):
-                            found_numbers.append(str(phone))
-                
-                conn_note = f"✅ Connected — <b>{total_fetched}</b> devices mili."
-                if found_numbers:
-                    conn_note += f"\n📱 <b>Numbers Found ({len(found_numbers)}):</b>\n" + ", ".join(found_numbers[:15])
-                    if len(found_numbers) > 15:
-                        conn_note += f"... aur {len(found_numbers)-15} zyada."
-                else:
-                    conn_note += "\n⚠️ Koi valid phone number nahi mila."
-
+                conn_note = f"✅ Connected — <b>{len(clients)}</b> entries mili."
         except Exception as e:
             conn_ok = False
             conn_note = f"⚠️ Connection test failed: <i>{str(e)[:80]}</i>"
             logger.warning(f"Firebase connectivity test [{label}]: {e}")
-
-        # Save after fetching
+        # Save regardless (admin may want to add even if currently unreachable)
         new_cfg = {"url": new_url, "label": label, "key": api_key}
         data["firebase_configs"].append(new_cfg)
         save_data(data)
-        
         if conn_ok:
             fb_conn_status[label] = "ok"
-            # Sync the cache with real device data so UI shows it instantly
             asyncio.create_task(refresh_clients_only(new_cfg))
         else:
             fb_conn_status[label] = "error"
-
         key_status = "🔑 Key set" if api_key else "🌐 Public"
+        on_c  = _fb_online_count(label)
+        tot_c = _fb_total_count(label)
         try:
             await wait_msg.delete()
         except Exception:
             pass
-            
         await update.message.reply_text(
             f"{'✅' if conn_ok else '⚠️'} <b>Firebase {'Added' if conn_ok else 'Added (with warning)'}!</b>\n\n"
             f"📝 Label   : <b>{label}</b>\n"
             f"🌐 URL     : <code>{new_url}</code>\n"
             f"🔑 Auth    : {key_status}\n"
-            f"🟢 Online  : <code>{_fb_online_count(label)}</code>\n"
-            f"📱 Total   : <code>{_fb_total_count(label)}</code>\n\n"
+            f"🟢 Online  : <code>{on_c}</code>\n"
+            f"📱 Total   : <code>{tot_c}</code>\n\n"
             f"{conn_note}\n\n"
             f"⏳ <i>Data auto-sync mein aa jaayega.</i>",
             parse_mode="HTML",
