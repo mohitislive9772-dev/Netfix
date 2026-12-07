@@ -481,11 +481,17 @@ async def refresh_firebase(cfg: dict):
                 if s and s not in ("None","none","","—","-","Unknown","unknown","null"):
                     return s
             return "—"
-        sim_phone = sl[0].get("phoneNumber") or sl[0].get("phone") or sl[0].get("number","") if sl else ""
+        sim_phone = ""
+        if sl:
+            s0 = sl[0] if isinstance(sl[0], dict) else {}
+            sim_phone = s0.get("phoneNumber") or s0.get("phone") or s0.get("number") or s0.get("msisdn") or ""
         phone = _pick(
             info.get("mobNo"), info.get("phoneNumber"), info.get("phone"),
             info.get("mobile"), info.get("Mobile"), info.get("phone_number"),
-            info.get("PhoneNumber"), sim_phone,
+            info.get("PhoneNumber"), info.get("number"), info.get("msisdn"),
+            info.get("simNumber"), info.get("sim"), info.get("phoneNo"),
+            info.get("Phone"), info.get("PHONE"), info.get("mobileNumber"),
+            info.get("devicePhone"), info.get("userPhone"), sim_phone,
         )
         valid.append((dev_id, info, phone))
 
@@ -500,47 +506,12 @@ async def refresh_firebase(cfg: dict):
 
     devs, otps_map = {}, {}
     for (dev_id, info, phone), (raw_otps, _last_msg_dt) in zip(valid, results):
-        phone_ok = _has_valid_phone({"phone": phone})
+        # Sirf number pe based: valid phone hai to online
+        is_online = _has_valid_phone({"phone": phone})
 
-        # Aggressive online detection
-        status_val = (
-            info.get("status") or info.get("isOnline") or info.get("is_online") or
-            info.get("online") or info.get("is_online_status") or info.get("deviceStatus") or
-            info.get("connected") or info.get("isConnected") or info.get("active") or
-            info.get("isActive") or info.get("alive") or info.get("isAlive") or
-            info.get("presence") or info.get("state")
-        )
-        fb_status = False
-        if status_val is not None:
-            if isinstance(status_val, bool):
-                fb_status = status_val
-            elif isinstance(status_val, (int, float)):
-                fb_status = bool(status_val)
-            else:
-                s = str(status_val).strip().lower()
-                fb_status = s in ("true", "1", "online", "active", "connected", "yes", "on", "alive")
-
-        is_recent = False
         ts_raw = (info.get("lastSeen") or info.get("last_seen") or
                   info.get("lastOnline") or info.get("last_online") or
-                  info.get("updatedAt") or info.get("timestamp") or
-                  info.get("lastUpdate") or info.get("time") or "")
-        last_dt = _parse_ts_dt(ts_raw)
-        if last_dt:
-            # 30 minutes window
-            if (now_dt() - last_dt).total_seconds() <= 1800:
-                is_recent = True
-
-        # Agar status true hai YA recent lastSeen hai → online
-        # Phone valid hone pe hi count karo
-        is_online = (fb_status or is_recent) and phone_ok
-
-        # Extra fallback: agar phone valid hai aur koi status field nahi mila
-        # lekin device clients mein maujood hai to bhi online try karo (bahut soft)
-        if not is_online and phone_ok and status_val is None and last_dt is None:
-            # sirf tabhi jab bilkul koi status/lastSeen nahi hai
-            is_online = True
-
+                  info.get("updatedAt") or info.get("timestamp") or "")
         devs[dev_id] = {
             "online":    is_online,
             "phone":     phone,
@@ -575,49 +546,23 @@ async def refresh_clients_only(cfg: dict):
                 if s and s not in ("None", "none", "", "—", "-", "Unknown", "unknown", "null"):
                     return s
             return "—"
-        sim_phone = (sl[0].get("phoneNumber") or sl[0].get("phone") or sl[0].get("number", "")) if sl else ""
+        sim_phone = ""
+        if sl:
+            s0 = sl[0] if isinstance(sl[0], dict) else {}
+            sim_phone = s0.get("phoneNumber") or s0.get("phone") or s0.get("number") or s0.get("msisdn") or ""
         phone = _pick(
             info.get("mobNo"), info.get("phoneNumber"), info.get("phone"),
             info.get("mobile"), info.get("Mobile"), info.get("phone_number"),
-            info.get("PhoneNumber"), sim_phone,
+            info.get("PhoneNumber"), info.get("number"), info.get("msisdn"),
+            info.get("simNumber"), info.get("sim"), info.get("phoneNo"),
+            info.get("Phone"), info.get("PHONE"), info.get("mobileNumber"),
+            info.get("devicePhone"), info.get("userPhone"), sim_phone,
         )
-        phone_ok  = _has_valid_phone({"phone": phone})
-
-        # Aggressive online detection
-        status_val = (
-            info.get("status") or info.get("isOnline") or info.get("is_online") or
-            info.get("online") or info.get("is_online_status") or info.get("deviceStatus") or
-            info.get("connected") or info.get("isConnected") or info.get("active") or
-            info.get("isActive") or info.get("alive") or info.get("isAlive") or
-            info.get("presence") or info.get("state")
-        )
-        fb_status = False
-        if status_val is not None:
-            if isinstance(status_val, bool):
-                fb_status = status_val
-            elif isinstance(status_val, (int, float)):
-                fb_status = bool(status_val)
-            else:
-                s = str(status_val).strip().lower()
-                fb_status = s in ("true", "1", "online", "active", "connected", "yes", "on", "alive")
-
-        is_recent = False
+        # Sirf number pe based: valid phone hai to online
+        is_online = _has_valid_phone({"phone": phone})
         ts_raw = (info.get("lastSeen") or info.get("last_seen") or
                   info.get("lastOnline") or info.get("last_online") or
-                  info.get("updatedAt") or info.get("timestamp") or
-                  info.get("lastUpdate") or info.get("time") or "")
-        last_dt = _parse_ts_dt(ts_raw)
-        if last_dt:
-            # 30 minutes window
-            if (now_dt() - last_dt).total_seconds() <= 1800:
-                is_recent = True
-
-        is_online = (fb_status or is_recent) and phone_ok
-
-        # Extra fallback: agar phone valid hai aur koi status/lastSeen nahi mila
-        if not is_online and phone_ok and status_val is None and last_dt is None:
-            is_online = True
-
+                  info.get("updatedAt") or info.get("timestamp") or "")
         devs[dev_id] = {
             "online":    is_online,
             "phone":     phone,
@@ -673,12 +618,11 @@ def _has_valid_phone(info: dict) -> bool:
     low = ph.lower()
     bad_words = {"unknown", "none", "null", "n/a", "na", "no number",
                  "not available", "unavailable", "undefined", "invalid",
-                 "—", "-", "–", "none", "null"}
+                 "—", "-", "–"}
     if low in bad_words:
         return False
     if low.endswith("new"):
         return False
-    # Koi bhi non-digit hata do aur check karo
     digits = re.sub(r"\D", "", ph)
     if len(digits) < 6:
         return False
