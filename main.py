@@ -2,9 +2,8 @@
 #!/usr/bin/env python3
 """
 ╔══════════════════════════════════════════╗
-║        ZONEX X OTP BOT v5.0              ║
-║  Premium UI · Instant Sync · Auto Online ║
-║  Referral · Multi-Firebase · Admin Panel ║
+║        ZONEX X OTP BOT v5.1              ║
+║  Number Fix · Premium UI · No Changes    ║
 ╚══════════════════════════════════════════╝
 """
 
@@ -28,7 +27,7 @@ _admin_ids_setting = (
     or "8917259924"
 )
 ADMIN_IDS      = [int(x.strip()) for x in _admin_ids_setting.split(",") if x.strip()]
-ADMIN_USERNAME = "@AG01124"
+ADMIN_USERNAME = "@AG14447"
 BOT_DEV        = "@zonexarmy"
 DATA_FILE      = "bot/data.json"
 AUTO_REFRESH   = 10
@@ -440,7 +439,6 @@ async def refresh_firebase(cfg: dict):
         fb_status = bool(info.get("status") or info.get("isOnline") or
                          info.get("is_online") or info.get("online"))
         
-        # 🔥 FIX: Ab bina phone number ke bhi device ONLINE dikhega
         is_online  = fb_status 
 
         ts_raw = (info.get("lastSeen") or info.get("last_seen") or
@@ -489,7 +487,6 @@ async def refresh_clients_only(cfg: dict):
         fb_status = bool(info.get("status") or info.get("isOnline") or
                          info.get("is_online") or info.get("online"))
         
-        # 🔥 FIX: Ab bina phone number ke bhi device ONLINE dikhega
         is_online = fb_status 
 
         ts_raw    = (info.get("lastSeen") or info.get("last_seen") or
@@ -553,7 +550,6 @@ def _has_valid_phone(info: dict) -> bool:
     return True
 
 def count_online() -> int:
-    # 🔥 FIX: Ab online count bina phone number check ke hoga
     return sum(1 for dm in device_cache.values() for d in dm.values() if d.get("online"))
 
 def count_total() -> int:
@@ -563,7 +559,6 @@ def count_otps() -> int:
     return sum(len(ol) for om in otp_cache.values() for ol in om.values())
 
 def all_online() -> list:
-    # 🔥 FIX: List bhi bina phone number ke banegi
     return [(lb, did, info) for lb, dm in device_cache.items() for did, info in dm.items() if info.get("online")]
 
 def resolve_label(esc: str) -> str:
@@ -571,8 +566,6 @@ def resolve_label(esc: str) -> str:
         if cfg["label"].replace(":","_") == esc or cfg["label"] == esc:
             return cfg["label"]
     return esc
-
-# --- STYLISH UI ---
 
 def txt_welcome_panel(name: str, uid: int) -> str:
     tl  = time_left_str(uid)
@@ -694,8 +687,6 @@ def txt_expired(name: str) -> str:
         f"<i>Niche se option choose karo 👇</i>"
     )
 
-# --- STYLISH KEYBOARDS ---
-
 def kb_main(uid: int) -> InlineKeyboardMarkup:
     rows = [
         [InlineKeyboardButton("📱 Online Devices", callback_data="online:0"),
@@ -713,6 +704,7 @@ def kb_back(page: str = "main_menu") -> InlineKeyboardMarkup:
         InlineKeyboardButton("🔄 Refresh", callback_data="refresh"),
     ]])
 
+# 🔥 YAHAN MAIN NUMBER FIX KIYA HAI 🔥
 def kb_online(devices: list, page: int) -> InlineKeyboardMarkup:
     start = page * DEVICES_PER_PAGE
     chunk = devices[start:start+DEVICES_PER_PAGE]
@@ -721,10 +713,18 @@ def kb_online(devices: list, page: int) -> InlineKeyboardMarkup:
         row = []
         for lb, did, info in chunk[i:i+2]:
             cnt  = len(otp_cache.get(lb,{}).get(did,[]))
-            ph   = _normalize_phone(info.get("phone","—"))
-            ph_short = ph[-10:] if ph != "—" else "—"
-            esc  = lb.replace(":","_")
-            row.append(InlineKeyboardButton(f"🟢 {ph_short} [{cnt}🔑]",
+            
+            # 🔥 Number fix: Agar number nahi mila toh Model dikhao, warna Number dikhao
+            ph = info.get("phone", "—").strip()
+            if not ph or ph in ("—", "-", "None", "null", ""):
+                # Number nahi mila, toh Device ka Model/Name dikhao (max 10 chars)
+                display_name = str(info.get("name", "Device"))[:10]
+            else:
+                # Number mil gaya, toh usko normalize karke dikhao
+                display_name = _normalize_phone(ph)
+                
+            esc = lb.replace(":","_")
+            row.append(InlineKeyboardButton(f"🟢 {display_name} [{cnt}🔑]",
                                             callback_data=f"dev:{esc}:{did}:{page}"))
         rows.append(row)
     nav, total = [], max(1,(len(devices)+DEVICES_PER_PAGE-1)//DEVICES_PER_PAGE)
@@ -858,7 +858,16 @@ def kb_firebase() -> InlineKeyboardMarkup:
     ])
     return InlineKeyboardMarkup(rows)
 
-# [BAAKI SAARE HANDLERS WAHI HAIN - cmd_start, button, text_handler, photo_handler etc.]
+def kb_plans_admin() -> InlineKeyboardMarkup:
+    rows = []
+    for i, p in enumerate(data.get("pricing_plans",[])):
+        rows.append([
+            InlineKeyboardButton(f"📦 {p['label']} · {p['hours']}h · ₹{p['price']}", callback_data="noop"),
+            InlineKeyboardButton("🗑", callback_data=f"plan_del:{i}"),
+        ])
+    rows.append([InlineKeyboardButton("➕ Add Plan", callback_data="plan_add"),
+                 InlineKeyboardButton("◀️ Admin",    callback_data="admin")])
+    return InlineKeyboardMarkup(rows)
 
 async def cmd_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     user  = update.effective_user
@@ -964,7 +973,6 @@ async def button(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     if data.get("maintenance", False) and not is_admin(uid):
         await q.answer("🔧 Maintenance Mode", show_alert=True); return
 
-    # [Basic answers to clear loading]
     if cb.startswith("pay_ok:"):    await q.answer("✅ Processing...", show_alert=False)
     elif cb.startswith("pay_no:"):  await q.answer("❌ Processing...", show_alert=False)
     elif cb == "noop":              await q.answer()
@@ -1233,7 +1241,7 @@ async def text_handler(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         ud.pop("fb_step"); label = text.strip()[:30] or "Firebase DB"
         new_cfg = {"url": new_url, "label": label, "key": api_key}
         data["firebase_configs"].append(new_cfg); save_data(data)
-        # 🔥 AB NAYA FIREBASE TURANT LOAD HOGA
+        # Turant scan
         asyncio.create_task(refresh_firebase(new_cfg)) 
         await update.message.reply_text(f"✅ <b>Added!</b>\n\nFirebase {label} turant scan ho raha hai...", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("◀️ List", callback_data="adm_firebase")]]), parse_mode="HTML")
         return
