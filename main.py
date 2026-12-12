@@ -2,7 +2,7 @@
 #!/usr/bin/env python3
 """
 ╔══════════════════════════════════════════╗
-║           ZONEX X OTP BOT v4.7              ║
+║           ZONEX x OTP BOT  v4.7              ║
 ║  Online Count Fix · Real Numbers Only    ║
 ║  OTP System Same · Multi-Firebase        ║
 ╚══════════════════════════════════════════╝
@@ -651,9 +651,11 @@ def count_otps() -> int:
     return sum(len(ol) for om in otp_cache.values() for ol in om.values())
 
 def all_online() -> list:
-    """List mein sirf real phone wale. Duplicate hatao."""
+    """Sirf online + real phone + jinki OTP last 3 hour mein aayi ho."""
     seen = set()
     result = []
+    max_age = 3 * 3600  # 3 hours
+    now = now_dt()
     raw = [
         (lb, did, info)
         for lb, dm in device_cache.items()
@@ -662,6 +664,24 @@ def all_online() -> list:
     ]
     raw.sort(key=lambda x: re.sub(r"\D", "", str(x[2].get("phone", "")))[-10:])
     for lb, did, info in raw:
+        otps = otp_cache.get(lb, {}).get(did, [])
+        if not otps:
+            continue  # koi OTP nahi — list mein mat dikhao
+        has_recent = False
+        for o in otps:
+            dt = o.get("_dt")
+            if dt is None:
+                has_recent = True
+                break
+            try:
+                if (now - dt).total_seconds() <= max_age:
+                    has_recent = True
+                    break
+            except Exception:
+                has_recent = True
+                break
+        if not has_recent:
+            continue  # 3 ghante se OTP nahi aayi — skip
         key = re.sub(r"\D", "", str(info.get("phone", "")))[-10:]
         if not key or key in seen:
             continue
@@ -682,7 +702,7 @@ def txt_welcome_panel(name: str, uid: int) -> str:
     otp = count_otps()
     dbs = len(data['firebase_configs'])
     return (
-        f"🤖 <b>ZONEX X OTP LUUT</b>\n"
+        f"🤖 <b>ZONEX x OTP BOT </b>\n"
         f"{'━'*28}\n\n"
         f"👋 Hey, <b>{name}!</b>\n"
         f"⏱ Access  ›  <b>{tl}</b>\n\n"
@@ -742,7 +762,7 @@ def txt_otp_alert(label: str, dev_id: str, e: dict, info: dict) -> str:
         f"{'─'*30}\n"
         f"💬 <i>{e['msg'][:200]}{'…' if len(e['msg'])>200 else ''}</i>\n"
         f"{'━'*30}\n"
-        f"🤖 <b>ZONEX X OTP LUUT</b>  ·  {BOT_DEV}"
+        f"🤖 <b>ZONEX x OTP BOT </b>  ·  {BOT_DEV}"
     )
 
 def txt_user_panel(uid: int) -> str:
@@ -1058,7 +1078,7 @@ async def cmd_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     all_joined, missing = await check_channels(ctx.bot, uid)
     if not all_joined:
         await update.message.reply_text(
-            f"🤖 <b>ZONEX X OTP LUUT</b>\n"
+            f"🤖 <b>ZONEX x OTP BOT TOKEN</b>\n"
             f"{'━'*28}\n\n"
             f"👋 <b>Welcome {name}!</b>\n\n"
             f"Bot use karne ke liye pehle\n"
@@ -1093,7 +1113,7 @@ async def cmd_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
             except: pass
 
         await update.message.reply_text(
-            f"🎉 <b>Welcome to ZONEX X OTP LUUT!</b>\n"
+            f"🎉 <b>Welcome to ZONEX x OTP BOT TOKEN!</b>\n"
             f"{'━'*28}\n\n"
             f"🎁 <b>{WELCOME_HOURS} Hour FREE access mila!</b>\n\n"
             f"{'─'*28}\n"
@@ -1236,7 +1256,7 @@ async def button(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
             save_data(data)
             key = get_key(uid)
             await q.edit_message_text(
-                f"🎉 <b>Welcome to ZONEX X OTP LUUT!</b>\n"
+                f"🎉 <b>Welcome to ZONEX x OTP BOT TOKEN!</b>\n"
                 f"{'━'*28}\n\n"
                 f"🎁 <b>{WELCOME_HOURS} Hour FREE access mila!</b>\n\n"
                 f"{'─'*28}\n"
@@ -1328,19 +1348,24 @@ async def button(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
                 parse_mode="HTML")
         except Exception:
             pass
-        async def _safe_clients(cfg):
-            try: await refresh_clients_only(cfg)
-            except Exception as e: logger.warning(f"clients refresh [{cfg['label']}]: {e}")
-        await asyncio.gather(*[_safe_clients(cfg) for cfg in data["firebase_configs"]])
+        # Full refresh: clients + OTPs (sirf OTP wale numbers list ke liye)
+        async def _safe_full(cfg):
+            try:
+                await refresh_firebase(cfg)
+            except Exception as e:
+                logger.warning(f"full refresh [{cfg['label']}]: {e}")
+        await asyncio.gather(*[_safe_full(cfg) for cfg in data["firebase_configs"]])
+
         devs = all_online()
         if not devs:
             await q.edit_message_text(
-                "🔴 <b>Koi device online nahi</b>\n\n"
-                "<i>Devices aate hi yahan dikh jaayengi.</i>",
+                "🔴 <b>Koi active OTP number nahi</b>\n\n"
+                "<i>Sirf un numbers ko dikhaya jata hai\njinki last 3 hour mein OTP aayi ho.</i>",
                 reply_markup=kb_back(), parse_mode="HTML"); return
         await q.edit_message_text(
-            f"📱 <b>Online Devices</b>  ·  <code>{len(devs)}</code> active\n"
-            f"<i>🕐 Sync: {now_dt().strftime('%H:%M:%S')}</i>",
+            f"📱 <b>OTP Active Numbers</b>  ·  <code>{len(devs)}</code>\n"
+            f"<i>🕐 Sync: {now_dt().strftime('%H:%M:%S')}</i>\n"
+            f"<i>Sirf jinki OTP aa rahi hai</i>",
             reply_markup=kb_online(devs, pg), parse_mode="HTML")
 
     elif cb.startswith("dev:"):
@@ -2422,7 +2447,7 @@ async def text_handler(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     if ud.get("awaiting_broadcast") and is_admin(uid):
         ud.pop("awaiting_broadcast")
         sent = failed = 0
-        msg  = f"📢 <b>ZONEX X OTP LUUT</b>\n\n{text}\n\n<i>— {ADMIN_USERNAME}</i>"
+        msg  = f"📢 <b>ZONEX x OTP BOT TOKEN</b>\n\n{text}\n\n<i>— {ADMIN_USERNAME}</i>"
         for uid_s in data["users"]:
             try:
                 await ctx.bot.send_message(int(uid_s), msg, parse_mode="HTML",
@@ -2624,7 +2649,7 @@ async def _on_startup(app):
 def main():
     if not BOT_TOKEN:
         logger.error("❌ BOT_TOKEN not set!"); return
-    logger.info("🚀 ZONEX X OTP LUUT v4.7 starting...")
+    logger.info("🚀 ZONEX x OTP BOT TOKEN v4.7 starting...")
     logger.info(f"👑 Admins: {ADMIN_IDS}")
     logger.info(f"📢 Channels: {CHANNELS}")
     logger.info(f"🔥 Firebase Project: {FS_PROJECT}")
