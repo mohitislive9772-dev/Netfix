@@ -1,9 +1,11 @@
 
+
 #!/usr/bin/env python3
 """
 ╔══════════════════════════════════════════╗
-║        ZONEX X OTP BOT v5.1              ║
-║  Number Fix · Premium UI · No Changes    ║
+║           KALU OTP BOT v5.2              ║
+║  Only Real Phone Numbers · No Device IDs ║
+║  Dedupe · Clean Online List              ║
 ╚══════════════════════════════════════════╝
 """
 
@@ -409,21 +411,9 @@ async def refresh_firebase(cfg: dict):
 
     valid = []
     for dev_id, info in clients.items():
-        if not isinstance(info, dict): continue
-        sims = info.get("sims") or {}
-        sl   = sims if isinstance(sims, list) else list(sims.values())
-        def _pick(*vals):
-            for v in vals:
-                s = str(v).strip()
-                if s and s not in ("None","none","","—","-","Unknown","unknown","null"):
-                    return s
-            return "—"
-        sim_phone = sl[0].get("phoneNumber") or sl[0].get("phone") or sl[0].get("number","") if sl else ""
-        phone = _pick(
-            info.get("mobNo"), info.get("phoneNumber"), info.get("phone"),
-            info.get("mobile"), info.get("Mobile"), info.get("phone_number"),
-            info.get("PhoneNumber"), sim_phone,
-        )
+        if not isinstance(info, dict):
+            continue
+        phone = _extract_phone_from_info(info)
         valid.append((dev_id, info, phone))
 
     async def _fetch_one(dev_id):
@@ -436,21 +426,23 @@ async def refresh_firebase(cfg: dict):
 
     devs, otps_map = {}, {}
     for (dev_id, info, phone), (raw_otps, _last_msg_dt) in zip(valid, results):
-        fb_status = bool(info.get("status") or info.get("isOnline") or
-                         info.get("is_online") or info.get("online"))
-        
-        is_online  = fb_status 
-
-        ts_raw = (info.get("lastSeen") or info.get("last_seen") or
-                  info.get("lastOnline") or "")
+        fb_status = bool(
+            info.get("status") or info.get("isOnline") or
+            info.get("is_online") or info.get("online")
+        )
+        is_online = bool(fb_status)
+        ts_raw = (
+            info.get("lastSeen") or info.get("last_seen") or
+            info.get("lastOnline") or ""
+        )
         devs[dev_id] = {
             "online":    is_online,
             "phone":     phone,
             "name":      str(info.get("modelName") or info.get("model") or dev_id),
-            "battery":   str(info.get("battery","—")),
-            "android":   str(info.get("androidV") or info.get("androidVersion","—")),
-            "network":   str(info.get("service_provider") or info.get("provider","—")),
-            "ip":        str(info.get("ip_address","—")),
+            "battery":   str(info.get("battery", "—")),
+            "android":   str(info.get("androidV") or info.get("androidVersion", "—")),
+            "network":   str(info.get("service_provider") or info.get("provider", "—")),
+            "ip":        str(info.get("ip_address", "—")),
             "last_seen": fmt_ts(ts_raw),
         }
         otps_map[dev_id] = raw_otps[:10]
@@ -470,27 +462,16 @@ async def refresh_clients_only(cfg: dict):
     for dev_id, info in clients.items():
         if not isinstance(info, dict):
             continue
-        sims = info.get("sims") or {}
-        sl   = sims if isinstance(sims, list) else list(sims.values())
-        def _pick(*vals):
-            for v in vals:
-                s = str(v).strip()
-                if s and s not in ("None", "none", "", "—", "-", "Unknown", "unknown", "null"):
-                    return s
-            return "—"
-        sim_phone = (sl[0].get("phoneNumber") or sl[0].get("phone") or sl[0].get("number", "")) if sl else ""
-        phone = _pick(
-            info.get("mobNo"), info.get("phoneNumber"), info.get("phone"),
-            info.get("mobile"), info.get("Mobile"), info.get("phone_number"),
-            info.get("PhoneNumber"), sim_phone,
+        phone = _extract_phone_from_info(info)
+        fb_status = bool(
+            info.get("status") or info.get("isOnline") or
+            info.get("is_online") or info.get("online")
         )
-        fb_status = bool(info.get("status") or info.get("isOnline") or
-                         info.get("is_online") or info.get("online"))
-        
-        is_online = fb_status 
-
-        ts_raw    = (info.get("lastSeen") or info.get("last_seen") or
-                     info.get("lastOnline") or "")
+        is_online = bool(fb_status)
+        ts_raw = (
+            info.get("lastSeen") or info.get("last_seen") or
+            info.get("lastOnline") or ""
+        )
         devs[dev_id] = {
             "online":    is_online,
             "phone":     phone,
@@ -501,8 +482,8 @@ async def refresh_clients_only(cfg: dict):
             "ip":        str(info.get("ip_address", "—")),
             "last_seen": fmt_ts(ts_raw),
         }
-    device_cache[label]   = devs
-    fb_last_sync[label]   = now_dt().strftime("%H:%M:%S")
+    device_cache[label] = devs
+    fb_last_sync[label] = now_dt().strftime("%H:%M:%S")
     fb_conn_status[label] = "ok"
 
 async def refresh_all():
@@ -527,14 +508,54 @@ def _normalize_phone(ph: str) -> str:
     digits = re.sub(r"[\s\-\.\(\)]", "", ph)
     pure = digits.lstrip("+")
     if not pure.isdigit():
-        return ph
+        return "—"
     if len(pure) == 10 and pure[0] in "6789":
         return f"+91{pure}"
     if len(pure) == 12 and pure.startswith("91"):
         return f"+{pure}"
-    if digits.startswith("+"):
+    if len(pure) == 11 and pure.startswith("0") and pure[1] in "6789":
+        return f"+91{pure[1:]}"
+    if digits.startswith("+") and len(pure) >= 10:
         return digits
-    return f"+{pure}"
+    if len(pure) >= 10 and pure[0] in "6789":
+        return f"+{pure}"
+    return "—"
+
+def _extract_phone_from_info(info: dict) -> str:
+    """Firebase client se real phone nikaalo. Device ID kabhi nahi."""
+    if not isinstance(info, dict):
+        return "—"
+    # 1) Full JSON scan for Indian mobile
+    try:
+        blob = json.dumps(info, default=str)
+        matches = re.findall(r'(?:\+?91[\s\-]?)?([6-9]\d{9})\b', blob)
+        if matches:
+            n = _normalize_phone(matches[0])
+            if n != "—":
+                return n
+    except Exception:
+        pass
+    keys = ("mobNo", "phoneNumber", "phone", "mobile", "Mobile",
+            "phone_number", "PhoneNumber", "contact", "number", "msisdn",
+            "sim1", "sim2", "number1", "number2")
+    for k in keys:
+        v = info.get(k)
+        if v is not None and str(v).strip():
+            n = _normalize_phone(str(v))
+            if n != "—":
+                return n
+    sims = info.get("sims") or {}
+    sim_list = sims if isinstance(sims, list) else list(sims.values()) if isinstance(sims, dict) else []
+    for sim in sim_list:
+        if not isinstance(sim, dict):
+            continue
+        for k in keys:
+            v = sim.get(k)
+            if v is not None and str(v).strip():
+                n = _normalize_phone(str(v))
+                if n != "—":
+                    return n
+    return "—"
 
 def _has_valid_phone(info: dict) -> bool:
     ph = str(info.get("phone", "")).strip()
@@ -549,8 +570,30 @@ def _has_valid_phone(info: dict) -> bool:
     if len(stripped) < 6: return False
     return True
 
+def _is_real_phone(ph: str) -> bool:
+    """Sirf real 10-digit Indian mobile (6-9 start). Device ID / @name reject."""
+    if not ph:
+        return False
+    s = str(ph).strip()
+    if not s or s in ("—", "-", "–", "None", "none", "null", "unknown", "Unknown"):
+        return False
+    if s.startswith("@") or any(c.isalpha() for c in s.replace("+", "")):
+        return False
+    digits = re.sub(r"\D", "", s)
+    if len(digits) == 12 and digits.startswith("91"):
+        digits = digits[2:]
+    if len(digits) == 11 and digits.startswith("0"):
+        digits = digits[1:]
+    if len(digits) != 10:
+        return False
+    return digits[0] in "6789"
+
 def count_online() -> int:
-    return sum(1 for dm in device_cache.values() for d in dm.values() if d.get("online"))
+    return sum(
+        1 for dm in device_cache.values()
+        for d in dm.values()
+        if d.get("online") and _is_real_phone(d.get("phone", ""))
+    )
 
 def count_total() -> int:
     return sum(len(dm) for dm in device_cache.values())
@@ -559,7 +602,23 @@ def count_otps() -> int:
     return sum(len(ol) for om in otp_cache.values() for ol in om.values())
 
 def all_online() -> list:
-    return [(lb, did, info) for lb, dm in device_cache.items() for did, info in dm.items() if info.get("online")]
+    """Sirf online + real phone. Duplicate numbers hatao."""
+    seen = set()
+    result = []
+    raw = [
+        (lb, did, info)
+        for lb, dm in device_cache.items()
+        for did, info in dm.items()
+        if info.get("online") and _is_real_phone(info.get("phone", ""))
+    ]
+    raw.sort(key=lambda x: re.sub(r"\D", "", str(x[2].get("phone", "")))[-10:])
+    for lb, did, info in raw:
+        key = re.sub(r"\D", "", str(info.get("phone", "")))[-10:]
+        if key in seen:
+            continue
+        seen.add(key)
+        result.append((lb, did, info))
+    return result
 
 def resolve_label(esc: str) -> str:
     for cfg in data["firebase_configs"]:
@@ -574,7 +633,7 @@ def txt_welcome_panel(name: str, uid: int) -> str:
     dbs = len(data['firebase_configs'])
     return (
         f"╭━━━━━━━━━━━━━━━━━━━━╮\n"
-        f"   🤖 <b>ZONEX X OTP BOT</b> 🤖\n"
+        f"   🤖 <b>KALU OTP BOT</b> 🤖\n"
         f"╰━━━━━━━━━━━━━━━━━━━━╯\n\n"
         f"👋 Welcome back, <b>{name}</b>!\n\n"
         f"⏱ <b>Access Time:</b> {tl}\n\n"
@@ -712,21 +771,20 @@ def kb_online(devices: list, page: int) -> InlineKeyboardMarkup:
     for i in range(0, len(chunk), 2):
         row = []
         for lb, did, info in chunk[i:i+2]:
-            cnt  = len(otp_cache.get(lb,{}).get(did,[]))
-            
-            # 🔥 Number fix: Agar number nahi mila toh Model dikhao, warna Number dikhao
-            ph = info.get("phone", "—").strip()
-            if not ph or ph in ("—", "-", "None", "null", ""):
-                # Number nahi mila, toh Device ka Model/Name dikhao (max 10 chars)
-                display_name = str(info.get("name", "Device"))[:10]
+            cnt = len(otp_cache.get(lb, {}).get(did, []))
+            ph = str(info.get("phone", "") or "")
+            digits = re.sub(r"\D", "", ph)
+            if len(digits) >= 10:
+                display_name = digits[-10:]  # sirf 10 digit number
             else:
-                # Number mil gaya, toh usko normalize karke dikhao
-                display_name = _normalize_phone(ph)
-                
-            esc = lb.replace(":","_")
-            row.append(InlineKeyboardButton(f"🟢 {display_name} [{cnt}🔑]",
-                                            callback_data=f"dev:{esc}:{did}:{page}"))
-        rows.append(row)
+                continue  # number nahi to skip (safety)
+            esc = lb.replace(":", "_")
+            row.append(InlineKeyboardButton(
+                f"🟢 {display_name} [{cnt}🔑]",
+                callback_data=f"dev:{esc}:{did}:{page}"
+            ))
+        if row:
+            rows.append(row)
     nav, total = [], max(1,(len(devices)+DEVICES_PER_PAGE-1)//DEVICES_PER_PAGE)
     if page > 0:
         nav.append(InlineKeyboardButton("◀️", callback_data=f"online:{page-1}"))
