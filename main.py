@@ -1,16 +1,7 @@
 
 #!/usr/bin/env python3
 """
-EXORA OTP BOT — FINAL (Single File)
-- PostgreSQL Persistent User Database (multi-instance safe)
-- New user 30 min free trial (one-time, permanent)
-- Referral: 1 refer = 1 hour (stackable)
-- Buy system (UPI + admin gift)
-- Force Join + Captcha (EXORA AREA + EXORA EARNERS)
-- Multi-Firebase (40)
-- SMS Monitor with idle timeout
-- Admin Panel with User Management
-- UI/UX: ERA x OTP BOT style design
+EXORA OTP BOT — FINAL (Single File, ERA UI Style, Python 3.14 Fixed)
 """
 
 import os
@@ -56,7 +47,6 @@ if not BOT_TOKEN:
     raise RuntimeError("BOT_TOKEN not set in environment (.env)")
 
 ADMIN_IDS = [9101791807]
-
 BOT_USERNAME = os.getenv("BOT_USERNAME", "ExoraOtpBot").strip()
 UPI_ID = os.getenv("UPI_ID", "yourupi@upi").strip()
 
@@ -85,18 +75,14 @@ SMS_MONITOR_DURATION = 300
 SMS_MONITOR_IDLE_TIMEOUT = 600
 ADMIN_PANEL_EDIT_INTERVAL = 5
 
-# Referral: 1 refer = 1 hour (stackable)
 REFERRAL_HOURS = 1
 REFERRAL_SECONDS = REFERRAL_HOURS * 3600
 
-# New user free trial
 NEW_USER_FREE_MINUTES = 30
 NEW_USER_FREE_SECONDS = NEW_USER_FREE_MINUTES * 60
 
-# Gift
 GIFT_ACCESS_MAX_HOURS = 24 * 365
 
-# Premium plans (buy system)
 PREMIUM_PLANS = {
     "1h":  {"hours": 1,   "price": 10,  "label": "1 Hour"},
     "6h":  {"hours": 6,   "price": 50,  "label": "6 Hours"},
@@ -104,7 +90,6 @@ PREMIUM_PLANS = {
     "7d":  {"hours": 168, "price": 800, "label": "7 Days"},
 }
 
-# Files (only non-user state; users are in PostgreSQL)
 FORCE_JOIN_FILE = os.getenv("FORCE_JOIN_FILE", "force_join_channels.json")
 MAINTENANCE_FILE = os.getenv("MAINTENANCE_FILE", "maintenance_mode.json")
 GLOBAL_FB_FILE = os.getenv("GLOBAL_FB_FILE", "global_firebases.json")
@@ -114,9 +99,6 @@ CAPTCHA_STATE_FILE = os.getenv("CAPTCHA_STATE_FILE", "captcha_state.json")
 ACCESS_CHECK_INTERVAL = 30
 ADMIN_DEVICE_REFRESH_INTERVAL = 180
 
-# ============================================================
-# FORCE JOIN CHANNELS (Aapke 2 channels)
-# ============================================================
 DEFAULT_CHANNELS = [
     {
         "id": "@exoraarmy",
@@ -131,7 +113,7 @@ DEFAULT_CHANNELS = [
 ]
 
 # ============================================================
-# DATABASE (PostgreSQL + SQLAlchemy Async) — SAME FILE
+# DATABASE
 # ============================================================
 engine = create_async_engine(
     DATABASE_URL,
@@ -351,7 +333,7 @@ async def db_search_user(query: str) -> Optional[User]:
 
 
 # ============================================================
-# FILE HELPERS
+# FILE HELPERS & STATE
 # ============================================================
 def _load_required_channels():
     try:
@@ -440,9 +422,6 @@ def _retag_global_firebases():
     global_fb_list = [(url, f"FB{i + 1}") for i, (url, _) in enumerate(global_fb_list)]
 
 
-# ============================================================
-# GLOBAL STATE
-# ============================================================
 REQUIRED_CHANNELS = _load_required_channels()
 maintenance_mode = _load_maintenance_mode()
 captcha_enabled = _load_captcha_enabled()
@@ -460,7 +439,6 @@ _PHONE_PATTERNS = [
     re.compile(r'(?:\b91)([6-9][0-9]{9})\b'),
     re.compile(r'(?:^|\s|:)([6-9][0-9]{9})(?:\s|$|\.)'),
 ]
-
 
 # ============================================================
 # ACCESS HELPERS
@@ -1053,7 +1031,7 @@ async def fetch_last_sms(fb_url: str, device_id: str, limit: int = FB_MESSAGES_L
 
 
 # ============================================================
-# SESSION STORE
+# SESSION & FORCE JOIN
 # ============================================================
 user_sessions: Dict[int, dict] = {}
 sms_monitor_tasks: Dict[int, asyncio.Task] = {}
@@ -1062,9 +1040,6 @@ admin_panel_live_tasks: Dict[int, asyncio.Task] = {}
 bot_instance: Optional[Bot] = None
 
 
-# ============================================================
-# FORCE JOIN
-# ============================================================
 def _is_member_status(status: str) -> bool:
     return status in {"member", "administrator", "creator"}
 
@@ -1135,9 +1110,6 @@ def build_welcome_caption_joined(first_name: str, user_id: int,
     )
 
 
-# ============================================================
-# CAPTCHA
-# ============================================================
 def _new_math_captcha():
     a = random.randint(2, 20)
     b = random.randint(2, 20)
@@ -1146,9 +1118,6 @@ def _new_math_captcha():
     return f"{a} {op} {b}", answer
 
 
-# ============================================================
-# STYLING
-# ============================================================
 def _bold_blockquote(text: str) -> str:
     if str(text).lstrip().startswith("<blockquote>"):
         return str(text)
@@ -1457,7 +1426,7 @@ async def _start_admin_panel_live_task(bot, uid: int, chat_id: int, message_id: 
 
 
 # ============================================================
-# SESSION
+# SESSION & EDIT HELPERS
 # ============================================================
 async def _ensure_session(uid: int):
     sess = user_sessions.get(uid)
@@ -1499,7 +1468,7 @@ async def _safe_edit_callback_message(q, text: str, *, parse_mode=None, reply_ma
 
 
 # ============================================================
-# /start
+# START / CAPTCHA / REFERRAL
 # ============================================================
 async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     uid = update.effective_user.id
@@ -1515,7 +1484,6 @@ async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     context.user_data.pop("force_join_captcha", None)
     context.user_data.pop("force_join_verified", None)
 
-    # Referral
     if update.message and update.message.text and " " in update.message.text:
         parts = update.message.text.split(maxsplit=1)
         if len(parts) > 1 and parts[1].startswith("ref_"):
@@ -1538,7 +1506,6 @@ async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not await _require_access(update, context):
         return
 
-    # New user 30 min trial (one-time, atomic)
     try:
         if uid not in ADMIN_IDS:
             trial_result = await db_claim_free_trial(uid, NEW_USER_FREE_SECONDS)
@@ -1563,9 +1530,6 @@ async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await _send_main_menu(context, update.effective_chat.id, first_name, uid)
 
 
-# ============================================================
-# REFERRAL
-# ============================================================
 async def process_referral(referrer_id: int, referred_id: int) -> dict:
     if referrer_id == referred_id:
         return {"success": False, "reason": "self_referral"}
@@ -1596,9 +1560,6 @@ async def process_referral(referrer_id: int, referred_id: int) -> dict:
         return {"success": False, "reason": "error"}
 
 
-# ============================================================
-# CAPTCHA INPUT
-# ============================================================
 async def captcha_input(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if "force_join_captcha" not in context.user_data:
         return
@@ -1628,9 +1589,6 @@ async def captcha_input(update: Update, context: ContextTypes.DEFAULT_TYPE):
                           update.effective_user.id)
 
 
-# ============================================================
-# FORCE VERIFY
-# ============================================================
 async def force_verify_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query
     await q.answer()
@@ -1690,7 +1648,7 @@ async def force_verify_callback(update: Update, context: ContextTypes.DEFAULT_TY
 
 
 # ============================================================
-# GENERATE NUMBER (ERA DESIGN)
+# GENERATE NUMBER
 # ============================================================
 async def generate_number_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query
@@ -2139,7 +2097,7 @@ async def _show_cached_device_list(q, sess):
 
 
 # ============================================================
-# ADMIN COMMAND
+# ADMIN COMMAND / INPUT / CALLBACK
 # ============================================================
 async def admin_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     uid = update.effective_user.id
@@ -2152,9 +2110,6 @@ async def admin_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         parse_mode="Markdown", reply_markup=admin_panel_kb())
 
 
-# ============================================================
-# ADMIN TEXT INPUT
-# ============================================================
 async def admin_text_input(update: Update, context: ContextTypes.DEFAULT_TYPE):
     global global_fb_list
     uid = update.effective_user.id
@@ -2402,9 +2357,6 @@ async def text_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await captcha_input(update, context)
 
 
-# ============================================================
-# ADMIN CALLBACK
-# ============================================================
 async def admin_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     global global_fb_list, maintenance_mode, captcha_enabled, _last_refresh_time
     q = update.callback_query
@@ -2638,7 +2590,7 @@ async def admin_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 # ============================================================
-# MENU CALLBACK (ERA DESIGN SCREENS)
+# MENU CALLBACK
 # ============================================================
 async def menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query
@@ -2780,17 +2732,11 @@ async def menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     if data == "menu_back":
         stop_sms_monitor(uid)
-        if not sess.get("fb_list"):
-            remaining = await get_user_remaining_text(uid)
-            caption = build_welcome_caption_joined(
-                q.from_user.first_name or "User", uid, remaining)
-            await _safe_edit_callback_message(
-                q, caption, parse_mode="HTML",
-                reply_markup=connect_inline_kb())
-            return
-        await q.edit_message_text(
-            f"🔗 *Connected Firebase*\n\n📊 Total: {len(sess['fb_list'])}/{MAX_FIREBASES}",
-            parse_mode="Markdown", reply_markup=manage_fb_kb(uid))
+        remaining = await get_user_remaining_text(uid)
+        caption = build_welcome_caption_joined(
+            q.from_user.first_name or "User", uid, remaining)
+        await _safe_edit_callback_message(
+            q, caption, parse_mode="HTML", reply_markup=connect_inline_kb())
         return
 
     if data == "scan_active":
@@ -3040,7 +2986,7 @@ async def _maintenance_loop(bot):
 
 
 # ============================================================
-# SHUTDOWN
+# SHUTDOWN / MAIN
 # ============================================================
 async def _post_stop(app):
     for task in list(sms_monitor_tasks.values()):
@@ -3067,12 +3013,12 @@ async def _telegram_error_handler(update: object, context: ContextTypes.DEFAULT_
     logger.error("telegram error: %s", context.error)
 
 
-# ============================================================
-# MAIN
-# ============================================================
 async def _post_init(app):
     await init_db()
     logger.info("EXORA OTP BOT DB initialized.")
+    # Start background tasks inside the running event loop (Python 3.14 fix)
+    asyncio.create_task(_maintenance_loop(app.bot))
+    asyncio.create_task(_global_device_refresh_loop())
 
 
 def main():
@@ -3105,10 +3051,6 @@ def main():
         filters.TEXT & ~filters.COMMAND, text_router))
 
     app.add_error_handler(_telegram_error_handler)
-
-    loop = asyncio.get_event_loop()
-    loop.create_task(_maintenance_loop(app.bot))
-    loop.create_task(_global_device_refresh_loop())
 
     app.run_polling(
         allowed_updates=Update.ALL_TYPES,
