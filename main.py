@@ -6,10 +6,11 @@ EXORA OTP BOT — FINAL (Single File)
 - New user 30 min free trial (one-time, permanent)
 - Referral: 1 refer = 1 hour (stackable)
 - Buy system (UPI + admin gift)
-- Force Join + Captcha
+- Force Join + Captcha (EXORA AREA + EXORA EARNERS)
 - Multi-Firebase (40)
 - SMS Monitor with idle timeout
 - Admin Panel with User Management
+- UI/UX: ERA x OTP BOT style design
 """
 
 import os
@@ -54,7 +55,6 @@ BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
 if not BOT_TOKEN:
     raise RuntimeError("BOT_TOKEN not set in environment (.env)")
 
-# Admin ID hardcoded (aapne diya)
 ADMIN_IDS = [9101791807]
 
 BOT_USERNAME = os.getenv("BOT_USERNAME", "ExoraOtpBot").strip()
@@ -1118,16 +1118,19 @@ def build_forcejoin_caption(first_name: str = "User") -> str:
     )
 
 
-def build_welcome_caption_joined(first_name: str, user_id: int) -> str:
+def build_welcome_caption_joined(first_name: str, user_id: int,
+                                  remaining: str = "Expired") -> str:
     safe_name = (first_name or "User").strip()
     refer_link = f"https://t.me/{BOT_USERNAME}?start=ref_{user_id}"
     return (
         f"🌸 𝗛𝗶𝗶 {safe_name} ⚡\n\n"
-        "🚀 𝗪𝗲𝗹𝗰𝗼𝗺𝗲 𝘁𝗼 𝗘𝗫𝗢𝗥𝗔 𝗢𝗧𝗣 𝗕𝗢𝗧 ✴️\n\n"
-        "🎁 𝟯𝟬 𝗠𝗶𝗻𝘂𝘁𝗲𝘀 𝗙𝗿𝗲𝗲 𝗧𝗿𝗶𝗮𝗹 (𝗢𝗻𝗲 𝗧𝗶𝗺𝗲)\n\n"
-        f"🔗 𝗬𝗢𝗨𝗥 𝗥𝗘𝗙𝗘𝗥𝗥𝗔𝗟 𝗟𝗜𝗡𝗞 :\n<code>{refer_link}</code>\n\n"
+        "🚀 𝗪𝗲𝗹𝗰𝗼𝗺𝗲 𝘁𝗼 𝗢𝗧𝗣 𝗕𝗼𝘁 ✴️\n\n"
+        "╭━━━━━━━━━━━━━━━━━━━━━━╮\n"
+        f"⌛ 𝗔𝗖𝗖𝗘𝗦𝗦 : {remaining}\n"
+        "╰━━━━━━━━━━━━━━━━━━━━━━╯\n\n"
+        "🔗 𝗬𝗢𝗨𝗥 𝗥𝗘𝗙𝗘𝗥𝗥𝗔𝗟 𝗟𝗜𝗡𝗞 :\n"
+        f"{refer_link}\n\n"
         "🎁 𝟭 𝗥𝗘𝗙𝗘𝗥 = 𝟭 𝗛𝗢𝗨𝗥 𝗔𝗖𝗖𝗘𝗦𝗦\n\n"
-        "💎 𝗕𝘂𝘆 𝗣𝗿𝗲𝗺𝗶𝘂𝗺 𝗳𝗼𝗿 𝗠𝗼𝗿𝗲 𝗔𝗰𝗰𝗲𝘀𝘀\n\n"
         "👇 𝗧𝗮𝗽 𝗯𝗲𝗹𝗼𝘄 𝘁𝗼 𝘀𝘁𝗮𝗿𝘁"
     )
 
@@ -1215,7 +1218,6 @@ async def _require_access(update: Update, context: ContextTypes.DEFAULT_TYPE,
                 pass
         return False
 
-    # Ban check
     try:
         db_user = await db_get_user(uid)
         if db_user and db_user.is_banned:
@@ -1225,7 +1227,6 @@ async def _require_access(update: Update, context: ContextTypes.DEFAULT_TYPE,
     except Exception as exc:
         logger.warning("ban check failed: %s", exc)
 
-    # Force Join
     if REQUIRED_CHANNELS and uid not in ADMIN_IDS:
         joined = await check_force_join(context.bot, uid)
         user_access_state[uid] = joined
@@ -1270,7 +1271,7 @@ async def _require_access(update: Update, context: ContextTypes.DEFAULT_TYPE,
             "🎁 𝟭 𝗥𝗘𝗙𝗘𝗥 = 𝟭 𝗛𝗢𝗨𝗥 𝗔𝗖𝗖𝗘𝗦𝗦\n"
             "💎 𝗢𝗥 𝗕𝘂𝘆 𝗣𝗿𝗲𝗺𝗶𝘂𝗺\n\n"
             "🔗 𝗬𝗢𝗨𝗥 𝗥𝗘𝗙𝗘𝗥𝗥𝗔𝗟 𝗟𝗜𝗡𝗞 :\n"
-            f"<code>https://t.me/{BOT_USERNAME}?start=ref_{uid}</code>\n\n"
+            f"https://t.me/{BOT_USERNAME}?start=ref_{uid}\n\n"
             "📌 𝗦𝗵𝗮𝗿𝗲 𝗹𝗶𝗻𝗸 𝗼𝗿 𝗯𝘂𝘆 𝗽𝗿𝗲𝗺𝗶𝘂𝗺 𝘁𝗼 𝗴𝗲𝘁 𝗮𝗰𝗰𝗲𝘀𝘀!")
         if edit_target is not None and update.callback_query:
             try:
@@ -1289,35 +1290,30 @@ async def _require_access(update: Update, context: ContextTypes.DEFAULT_TYPE,
 
 
 # ============================================================
-# MENUS
+# MENUS (ERA DESIGN)
 # ============================================================
 def connect_inline_kb():
     return InlineKeyboardMarkup([
-        [styled_button("🎲 𝗚𝗘𝗡𝗘𝗥𝗔𝗧𝗘 𝗡𝗨𝗠𝗕𝗘𝗥", "generate_number", "success")],
-        [styled_button("💎 𝗕𝗨𝗬 𝗔𝗖𝗖𝗘𝗦𝗦", "buy_menu", "primary")],
+        [
+            styled_button("📱 ɢᴇᴛ ɴᴜᴍʙᴇʀ", "generate_number", "success"),
+            styled_button("🛒 ʙᴜʏ ᴀᴄᴄᴇss", "buy_menu", "success"),
+        ],
+        [
+            styled_button("💎 ʀᴇꜰᴇʀ & ᴇᴀʀɴ", "refer_menu", "success"),
+            styled_button("👤 ᴘʀᴏꜰɪʟᴇ", "profile_menu", "primary"),
+        ],
     ])
 
 
 async def _send_main_menu(context, chat_id: int, first_name: str, uid: int):
-    caption = build_welcome_caption_joined(first_name, uid)
+    remaining = await get_user_remaining_text(uid)
+    caption = build_welcome_caption_joined(first_name, uid, remaining)
     await context.bot.send_message(
         chat_id=chat_id,
-        text=_bold_blockquote(caption),
+        text=caption,
         parse_mode="HTML",
         reply_markup=connect_inline_kb(),
     )
-
-
-async def _show_buy_menu(q, uid: int):
-    rows = []
-    for key, plan in PREMIUM_PLANS.items():
-        rows.append([styled_button(
-            f"💎 {plan['label']} — ₹{plan['price']}",
-            f"buy_plan:{key}", "success")])
-    rows.append([styled_button("🔙 BACK", "menu_back", "danger")])
-    await q.edit_message_text(
-        "💎 *Buy Premium Access*\n\nNeeche se plan chuno:",
-        parse_mode="Markdown", reply_markup=InlineKeyboardMarkup(rows))
 
 
 # ============================================================
@@ -1694,7 +1690,7 @@ async def force_verify_callback(update: Update, context: ContextTypes.DEFAULT_TY
 
 
 # ============================================================
-# GENERATE NUMBER
+# GENERATE NUMBER (ERA DESIGN)
 # ============================================================
 async def generate_number_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query
@@ -1729,6 +1725,12 @@ async def generate_number_callback(update: Update, context: ContextTypes.DEFAULT
     tag = info.get("fb_tag", "?")
     real_cid = info.get("real_cid", device_id)
     phone = info.get("phone") or "N/A"
+    raw = info.get("raw") or {}
+    network = raw.get("network") or raw.get("operator") or "—"
+    android = raw.get("android") or raw.get("androidVersion") or raw.get("os") or "—"
+    battery = raw.get("battery") or raw.get("batteryLevel") or "—"
+    if isinstance(battery, (int, float)):
+        battery = f"{int(battery)}%"
 
     stop_sms_monitor(uid)
     baseline_fingerprints = set()
@@ -1747,12 +1749,21 @@ async def generate_number_callback(update: Update, context: ContextTypes.DEFAULT
         fb_url=info.get("fb_url", ""))
 
     text_msg = (
-        f"🎲 *NUMBER GENERATED*\n\n"
-        f"📱 Device: `{real_cid}`\n"
-        f"📞 Phone: `{phone}`\n"
-        f"🌐 Panel: `{tag}`\n"
-        f"📡 Status: 🟢 ONLINE\n\n"
-        f"✅ *OTP Monitor ON*")
+        "╭━━━━━━━━━━━━━━━━━━━━━━╮\n"
+        "🎲 𝐍𝐔𝐌𝐁𝐄𝐑 𝐆𝐄𝐍𝐄𝐑𝐀𝐓𝐄𝐃\n"
+        "╰━━━━━━━━━━━━━━━━━━━━━━╯\n"
+        "╭──────────────────────╮\n"
+        f"📞 𝐏ʜᴏɴᴇ     › {phone}\n"
+        "📡 𝐒ᴛᴀᴛᴜs    › 🟢 ONLINE\n"
+        f"📞 𝐍ᴇᴛᴡᴏʀᴋ  › {network}\n"
+        f"🤖 𝐀ɴᴅʀᴏɪᴅ   › {android}\n"
+        f"🔋 𝐁ᴀᴛᴛᴇʀʏ  › {battery}\n"
+        "╰──────────────────────╯\n"
+        "╭━━━ 📡 𝐌𝐎𝐍𝐈𝐓𝐎𝐑 𝐒𝐓𝐀𝐓𝐔𝐒 ━━━╮\n"
+        "✅ 𝐎𝐓𝐏 𝐌ᴏɴɪᴛᴏʀ › ACTIVE\n"
+        "💬 𝐍ᴏᴛɪꜰɪᴄᴀᴛɪᴏɴ › ON\n"
+        "╰━━━━━━━━━━━━━━━━━━━━━━╯"
+    )
     await _safe_edit_callback_message(
         q, text_msg, parse_mode="Markdown",
         reply_markup=device_actions_kb(device_id, "online"))
@@ -2020,9 +2031,11 @@ def device_list_kb(devices: Dict[str, dict], mode: str = "online", page: int = 0
 
 def device_actions_kb(device_id: str, mode: str = "online"):
     return InlineKeyboardMarkup([
-        [styled_button("📩 LAST 5 SMS", f"sms:{device_id}", "primary")],
-        [styled_button("🎲 GENERATE AGAIN", "generate_number", "success")],
-        [styled_button("🔙 BACK TO DEVICE LIST", "device_list", "danger")],
+        [
+            styled_button("📩 ʟᴀꜱᴛ 5 ꜱᴍꜱ", f"sms:{device_id}", "primary"),
+            styled_button("📱 ᴄʜᴀɴɢᴇ ɴᴜᴍʙᴇʀ", "generate_number", "success"),
+        ],
+        [styled_button("« ʙᴀᴄᴋ ᴛᴏ ᴍᴀɪɴ ᴍᴇɴᴜ", "menu_back", "danger")],
     ])
 
 
@@ -2069,10 +2082,24 @@ def _build_device_view(device_id: str, info: dict):
     real_cid = info.get("real_cid", device_id)
     phone = info.get("phone") or "N/A"
     online = bool(info.get("online"))
-    text = (f"📱 *{real_cid}*\n\n"
-            f"🌐 Firebase: `{tag}`\n"
-            f"📞 Phone: `{phone}`\n"
-            f"📡 Status: {'🟢 ONLINE' if online else '🔴 OFFLINE'}")
+    raw = info.get("raw") or {}
+    network = raw.get("network") or raw.get("operator") or "—"
+    android = raw.get("android") or raw.get("androidVersion") or raw.get("os") or "—"
+    battery = raw.get("battery") or raw.get("batteryLevel") or "—"
+    if isinstance(battery, (int, float)):
+        battery = f"{int(battery)}%"
+    text = (
+        "╭━━━━━━━━━━━━━━━━━━━━━━╮\n"
+        "🎲 𝐍𝐔𝐌𝐁𝐄𝐑 𝐆𝐄𝐍𝐄𝐑𝐀𝐓𝐄𝐃\n"
+        "╰━━━━━━━━━━━━━━━━━━━━━━╯\n"
+        "╭──────────────────────╮\n"
+        f"📞 𝐏ʜᴏɴᴇ     › {phone}\n"
+        f"📡 𝐒ᴛᴀᴛᴜs    › {'🟢 ONLINE' if online else '🔴 OFFLINE'}\n"
+        f"📞 𝐍ᴇᴛᴡᴏʀᴋ  › {network}\n"
+        f"🤖 𝐀ɴᴅʀᴏɪᴅ   › {android}\n"
+        f"🔋 𝐁ᴀᴛᴛᴇʀʏ  › {battery}\n"
+        "╰──────────────────────╯"
+    )
     mode = "online" if online else "offline"
     return text, device_actions_kb(device_id, mode), mode
 
@@ -2165,7 +2192,7 @@ async def admin_text_input(update: Update, context: ContextTypes.DEFAULT_TYPE):
         except ValueError:
             await update.message.reply_text("❌ Invalid ID.")
             return
-        ok = await db_ban_user(tid, action == "user_ban")
+        await db_ban_user(tid, action == "user_ban")
         await update.message.reply_text(
             f"{'✅ Banned' if action == 'user_ban' else '✅ Unbanned'}: `{tid}`",
             parse_mode="Markdown", reply_markup=admin_users_kb())
@@ -2199,9 +2226,9 @@ async def admin_text_input(update: Update, context: ContextTypes.DEFAULT_TYPE):
         except ValueError:
             await update.message.reply_text("❌ Invalid ID.")
             return
-        ok = await db_revoke_premium(tid)
+        await db_revoke_premium(tid)
         await update.message.reply_text(
-            f"{'✅ Premium removed' if ok else '❌ Not found'}: `{tid}`",
+            f"✅ Premium removed: `{tid}`",
             parse_mode="Markdown", reply_markup=admin_users_kb())
         return
 
@@ -2213,9 +2240,8 @@ async def admin_text_input(update: Update, context: ContextTypes.DEFAULT_TYPE):
             try:
                 await context.bot.send_message(chat_id=tid, text=text)
                 sent += 1
-            except Exception as exc:
+            except Exception:
                 failed += 1
-                logger.info("DB broadcast failed %s: %s", tid, exc)
         await update.message.reply_text(
             f"📢 *DB Broadcast Complete*\n\n"
             f"✅ Sent: `{sent}`\n❌ Failed: `{failed}`\n"
@@ -2612,7 +2638,7 @@ async def admin_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 # ============================================================
-# MENU CALLBACK
+# MENU CALLBACK (ERA DESIGN SCREENS)
 # ============================================================
 async def menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query
@@ -2637,8 +2663,93 @@ async def menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await q.edit_message_text("⚠️ Session expired. Send /start again.")
         return
 
+    # ---------------- PROFILE ----------------
+    if data == "profile_menu":
+        u = await db_get_user(uid)
+        remaining = await get_user_remaining_text(uid)
+        ref_count = u.referral_count if u else 0
+        access_ok = await has_access(uid)
+        await _safe_edit_callback_message(
+            q,
+            "👤 𝐏𝐑𝐎𝐅𝐈𝐋𝐄\n\n"
+            f"🆔 User ID: `{uid}`\n"
+            f"👋 Name: {u.first_name if u else 'N/A'}\n"
+            f"🔓 Access: {'🟢 Active' if access_ok else '🔴 Expired'}\n"
+            f"⏳ Time left: {remaining}\n"
+            f"💎 Successful referrals: {ref_count}",
+            parse_mode="Markdown",
+            reply_markup=InlineKeyboardMarkup([
+                [styled_button("« ᴍᴇɴᴜ", "menu_back", "danger")],
+            ]))
+        return
+
+    # ---------------- REFER & EARN ----------------
+    if data == "refer_menu":
+        refer_link = f"https://t.me/{BOT_USERNAME}?start=ref_{uid}"
+        await _safe_edit_callback_message(
+            q,
+            "👥 𝐑ᴇꜰᴇʀ & 𝐄ᴀʀɴ\n\n"
+            "🎁 𝐇ᴀʀ ꜱᴜᴄᴄᴇꜱꜱꜰᴜʟ ʀᴇꜰᴇʀʀᴀʟ ᴘᴇ +1 ʜᴏᴜʀ 𝐅𝐑𝐄𝐄 ᴀᴄᴄᴇꜱꜱ!\n\n"
+            f"🔗 𝐓ᴜᴍʜᴀʀᴀ 𝐑ᴇꜰᴇʀʀᴀʟ 𝐋ɪɴᴋ:\n{refer_link}\n\n"
+            "📌 𝐀ᴄᴄᴇꜱꜱ ᴛᴀʙ ᴍɪʟᴇɢᴀ ᴊᴀʙ ᴅᴜꜱʀᴀ ʙᴀɴᴅᴀ\n"
+            " ᴄʜᴀɴɴᴇʟꜱ ᴊᴏɪɴ ᴋᴀʀᴋᴇ ʙᴏᴛ ꜱᴛᴀʀᴛ ᴋᴀʀᴇ.",
+            parse_mode="Markdown",
+            reply_markup=InlineKeyboardMarkup([
+                [
+                    styled_button("📋 ᴄᴏᴘʏ ᴍʏ ʟɪɴᴋ", f"copy_link:{refer_link}", "primary"),
+                    styled_button("⬆️ ꜱʜᴀʀᴇ", f"share_link:{refer_link}", "success"),
+                ],
+                [styled_button("« ᴍᴇɴᴜ", "menu_back", "danger")],
+            ]))
+        return
+
+    if data.startswith("copy_link:"):
+        link = data.split(":", 1)[1]
+        await q.answer("✅ Link copied!", show_alert=False)
+        try:
+            await q.bot.send_message(chat_id=uid, text=link)
+        except Exception:
+            pass
+        return
+
+    if data.startswith("share_link:"):
+        link = data.split(":", 1)[1]
+        share_url = f"https://t.me/share/url?url={link}&text=Join%20OTP%20Bot"
+        await q.answer("⬆️ Opening share...", show_alert=False)
+        try:
+            await q.bot.send_message(
+                chat_id=uid,
+                text=f"Share this link:\n{link}",
+                reply_markup=InlineKeyboardMarkup([
+                    [InlineKeyboardButton("Share", url=share_url)]])
+            )
+        except Exception:
+            pass
+        return
+
+    # ---------------- BUY ACCESS ----------------
     if data == "buy_menu":
-        await _show_buy_menu(q, uid)
+        await _safe_edit_callback_message(
+            q,
+            "🛒 𝐁𝐔𝐘 𝐀𝐂𝐂𝐄𝐒𝐒\n\n"
+            "Payment method choose करो:",
+            parse_mode="Markdown",
+            reply_markup=InlineKeyboardMarkup([
+                [styled_button("🇮🇳 ᴜᴘɪ / ɪɴʀ", "buy_upi", "success")],
+                [styled_button("« ʙᴀᴄᴋ", "menu_back", "danger")],
+            ]))
+        return
+
+    if data == "buy_upi":
+        rows = []
+        for key, plan in PREMIUM_PLANS.items():
+            rows.append([styled_button(
+                f"💎 {plan['label']} — ₹{plan['price']}",
+                f"buy_plan:{key}", "success")])
+        rows.append([styled_button("« ʙᴀᴄᴋ", "buy_menu", "danger")])
+        await _safe_edit_callback_message(
+            q, "💎 𝐒𝐄𝐋𝐄𝐂𝐓 𝐏𝐋𝐀𝐍:",
+            reply_markup=InlineKeyboardMarkup(rows))
         return
 
     if data.startswith("buy_plan:"):
@@ -2647,7 +2758,8 @@ async def menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not plan:
             await q.answer("Invalid plan", show_alert=True)
             return
-        await q.edit_message_text(
+        await _safe_edit_callback_message(
+            q,
             f"💎 *{plan['label']}* — ₹{plan['price']}\n\n"
             f"📌 *Payment Instructions:*\n"
             f"1. UPI: `{UPI_ID}` pe ₹{plan['price']} bhejo\n"
@@ -2656,7 +2768,7 @@ async def menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             f"🆔 *Your ID:* `{uid}`",
             parse_mode="Markdown",
             reply_markup=InlineKeyboardMarkup([
-                [styled_button("🔙 BACK", "buy_menu", "primary")],
+                [styled_button("« ʙᴀᴄᴋ", "buy_upi", "primary")],
             ]))
         return
 
@@ -2669,8 +2781,12 @@ async def menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if data == "menu_back":
         stop_sms_monitor(uid)
         if not sess.get("fb_list"):
-            await q.edit_message_text("Hii 👋\n\nWelcome to EXORA OTP BOT",
-                                      reply_markup=connect_inline_kb())
+            remaining = await get_user_remaining_text(uid)
+            caption = build_welcome_caption_joined(
+                q.from_user.first_name or "User", uid, remaining)
+            await _safe_edit_callback_message(
+                q, caption, parse_mode="HTML",
+                reply_markup=connect_inline_kb())
             return
         await q.edit_message_text(
             f"🔗 *Connected Firebase*\n\n📊 Total: {len(sess['fb_list'])}/{MAX_FIREBASES}",
@@ -2981,7 +3097,7 @@ def main():
         pattern=r"^admin_(back|stats|channels|add_channel|add_firebase|manage_fb|broadcast|toggle_maintenance|toggle_captcha|remove_channel:\d+|fb_refresh:\d+|fb_delete:\d+|fb_info:\d+|gift_access|gift_single|gift_all|users|user_stats|user_search|user_ban|user_unban|user_premium|user_revoke|broadcast_db)$"))
     app.add_handler(CallbackQueryHandler(
         menu_callback,
-        pattern=r"^(force_verify|buy_menu|buy_plan:[a-z0-9]+|manage_firebase|menu_back|scan_active|device_list|scan_fb:\d+|delete_fb:\d+|fbnoop:\d+|noop|devpage:\d+|dev:.+|sms_refresh:.+|sms:.+|smsmon_stop:.+|smsmon:.+)$"))
+        pattern=r"^(force_verify|buy_menu|buy_upi|buy_plan:[a-z0-9]+|refer_menu|profile_menu|copy_link:.+|share_link:.+|manage_firebase|menu_back|scan_active|device_list|scan_fb:\d+|delete_fb:\d+|fbnoop:\d+|noop|devpage:\d+|dev:.+|sms_refresh:.+|sms:.+|smsmon_stop:.+|smsmon:.+)$"))
     app.add_handler(CallbackQueryHandler(
         generate_number_callback,
         pattern=r"^generate_number$"))
