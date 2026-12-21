@@ -1,7 +1,17 @@
 
 #!/usr/bin/env python3
 """
-EXORA OTP BOT — FINAL (Single File, ERA UI Style, Python 3.14 Fixed)
+EXORA OTP BOT — FINAL (Single File)
+- PostgreSQL Persistent User Database
+- New user 30 min free trial (one-time)
+- Referral: 1 refer = 1 hour (stackable)
+- Buy system (UPI + QR + Screenshot Admin Approve/Reject)
+- Force Join + Captcha
+- Multi-Firebase (40) with Delete Confirm
+- SMS Monitor + OTP Group Auto-Forward
+- Dynamic Pricing Plans + Set UPI/QR
+- Admin Panel (Admin Only)
+- Python 3.14 Fixed
 """
 
 import os
@@ -48,7 +58,6 @@ if not BOT_TOKEN:
 
 ADMIN_IDS = [9101791807]
 BOT_USERNAME = os.getenv("BOT_USERNAME", "ExoraOtpBot").strip()
-UPI_ID = os.getenv("UPI_ID", "yourupi@upi").strip()
 
 DATABASE_URL = os.getenv("DATABASE_URL", "").strip()
 if not DATABASE_URL:
@@ -83,11 +92,11 @@ NEW_USER_FREE_SECONDS = NEW_USER_FREE_MINUTES * 60
 
 GIFT_ACCESS_MAX_HOURS = 24 * 365
 
-PREMIUM_PLANS = {
-    "1h":  {"hours": 1,   "price": 10,  "label": "1 Hour"},
-    "6h":  {"hours": 6,   "price": 50,  "label": "6 Hours"},
-    "24h": {"hours": 24,  "price": 150, "label": "24 Hours"},
-    "7d":  {"hours": 168, "price": 800, "label": "7 Days"},
+DEFAULT_PLANS = {
+    "3h":  {"hours": 3,  "price": 100, "label": "3 Hours"},
+    "6h":  {"hours": 6,  "price": 180, "label": "6 Hours"},
+    "12h": {"hours": 12, "price": 300, "label": "12 Hours"},
+    "24h": {"hours": 24, "price": 500, "label": "24 Hours"},
 }
 
 FORCE_JOIN_FILE = os.getenv("FORCE_JOIN_FILE", "force_join_channels.json")
@@ -95,6 +104,7 @@ MAINTENANCE_FILE = os.getenv("MAINTENANCE_FILE", "maintenance_mode.json")
 GLOBAL_FB_FILE = os.getenv("GLOBAL_FB_FILE", "global_firebases.json")
 GLOBAL_DEVICE_CACHE_FILE = os.getenv("GLOBAL_DEVICE_CACHE_FILE", "global_devices_cache.json")
 CAPTCHA_STATE_FILE = os.getenv("CAPTCHA_STATE_FILE", "captcha_state.json")
+SETTINGS_FILE = os.getenv("SETTINGS_FILE", "bot_settings.json")
 
 ACCESS_CHECK_INTERVAL = 30
 ADMIN_DEVICE_REFRESH_INTERVAL = 180
@@ -168,6 +178,22 @@ class User(Base):
         Index("ix_users_access_type", "access_type"),
         Index("ix_users_trial_used", "trial_used"),
     )
+
+
+class PaymentRequest(Base):
+    __tablename__ = "payment_requests"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    payment_id: Mapped[str] = mapped_column(String(32), unique=True, nullable=False)
+    telegram_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    plan_key: Mapped[str] = mapped_column(String(16), nullable=False)
+    plan_label: Mapped[str] = mapped_column(String(64), nullable=False)
+    hours: Mapped[float] = mapped_column(Integer, nullable=False)
+    amount: Mapped[int] = mapped_column(Integer, nullable=False)
+    screenshot_file_id: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    status: Mapped[str] = mapped_column(String(16), default="pending", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, nullable=False)
 
 
 async def init_db() -> None:
@@ -332,8 +358,45 @@ async def db_search_user(query: str) -> Optional[User]:
         return result.scalar_one_or_none()
 
 
+async def db_create_payment(payment_id: str, telegram_id: int, plan_key: str,
+                             plan_label: str, hours: int, amount: int,
+                             screenshot_file_id: str) -> PaymentRequest:
+    async with SessionLocal() as session:
+        async with session.begin():
+            req = PaymentRequest(
+                payment_id=payment_id,
+                telegram_id=telegram_id,
+                plan_key=plan_key,
+                plan_label=plan_label,
+                hours=hours,
+                amount=amount,
+                screenshot_file_id=screenshot_file_id,
+                status="pending",
+            )
+            session.add(req)
+            await session.flush()
+            return req
+
+
+async def db_get_payment(payment_id: str) -> Optional[PaymentRequest]:
+    async with SessionLocal() as session:
+        result = await session.execute(
+            select(PaymentRequest).where(PaymentRequest.payment_id == payment_id))
+        return result.scalar_one_or_none()
+
+
+async def db_update_payment_status(payment_id: str, status: str) -> bool:
+    async with SessionLocal() as session:
+        async with session.begin():
+            result = await session.execute(
+                update(PaymentRequest)
+                .where(PaymentRequest.payment_id == payment_id)
+                .values(status=status))
+            return result.rowcount > 0
+
+
 # ============================================================
-# FILE HELPERS & STATE
+# FILE HELPERS & SETTINGS
 # ============================================================
 def _load_required_channels():
     try:
@@ -422,10 +485,35 @@ def _retag_global_firebases():
     global_fb_list = [(url, f"FB{i + 1}") for i, (url, _) in enumerate(global_fb_list)]
 
 
+def _load_settings() -> Dict:
+    try:
+        with open(SETTINGS_FILE, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+        if isinstance(data, dict):
+            data.setdefault("upi_id", "")
+            data.setdefault("qr_file_id", "")
+            data.setdefault("otp_group_id", "")
+            data.setdefault("plans", dict(DEFAULT_PLANS))
+            return data
+    except (FileNotFoundError, json.JSONDecodeError, OSError, TypeError):
+        pass
+    return {"upi_id": "", "qr_file_id": "", "otp_group_id": "",
+            "plans": dict(DEFAULT_PLANS)}
+
+
+def _save_settings():
+    try:
+        with open(SETTINGS_FILE, "w", encoding="utf-8") as fh:
+            json.dump(BOT_SETTINGS, fh, ensure_ascii=False, indent=2)
+    except OSError as exc:
+        logger.warning("could not save settings: %s", exc)
+
+
 REQUIRED_CHANNELS = _load_required_channels()
 maintenance_mode = _load_maintenance_mode()
 captcha_enabled = _load_captcha_enabled()
 global_fb_list = _load_global_firebases()
+BOT_SETTINGS = _load_settings()
 _last_refresh_time: float = time.monotonic()
 
 user_access_state: Dict[int, bool] = {}
@@ -1166,8 +1254,17 @@ def styled_button(text: str, callback_data: str, style: str = None):
 
 
 # ============================================================
-# ACCESS MIDDLEWARE
+# EXPIRED KB & ACCESS MIDDLEWARE
 # ============================================================
+def expired_kb():
+    return InlineKeyboardMarkup([
+        [
+            styled_button("🛒 ʙᴜʏ ᴀᴄᴄᴇꜱꜱ", "buy_menu", "success"),
+            styled_button("💎 ʀᴇꜰᴇʀʀᴀʟ", "refer_menu", "primary"),
+        ],
+    ])
+
+
 async def _require_access(update: Update, context: ContextTypes.DEFAULT_TYPE,
                           *, edit_target=None):
     user = update.effective_user
@@ -1237,20 +1334,21 @@ async def _require_access(update: Update, context: ContextTypes.DEFAULT_TYPE,
         access_msg = _bold_blockquote(
             "⚠️ 𝗔𝗖𝗖𝗘𝗦𝗦 𝗥𝗘𝗦𝗧𝗥𝗜𝗖𝗧𝗘𝗗\n\n"
             "🔒 𝗬𝗼𝘂𝗿 𝗮𝗰𝗰𝗲𝘀𝘀 𝗵𝗮𝘀 𝗲𝘅𝗽𝗶𝗿𝗲𝗱.\n\n"
-            "🎁 𝟭 𝗥𝗘𝗙𝗘𝗥 = 𝟭 𝗛𝗢𝗨𝗥 𝗔𝗖𝗖𝗘𝗦𝗦\n"
-            "💎 𝗢𝗥 𝗕𝘂𝘆 𝗣𝗿𝗲𝗺𝗶𝘂𝗺\n\n"
+            "🎁 𝟭 𝗥𝗘𝗙𝗘𝗥 = 𝟭 𝗛𝗢𝗨𝗥 𝗔𝗖𝗖𝗘𝗦𝗦\n\n"
             "🔗 𝗬𝗢𝗨𝗥 𝗥𝗘𝗙𝗘𝗥𝗥𝗔𝗟 𝗟𝗜𝗡𝗞 :\n"
             f"https://t.me/{BOT_USERNAME}?start=ref_{uid}\n\n"
-            "📌 𝗦𝗵𝗮𝗿𝗲 𝗹𝗶𝗻𝗸 𝗼𝗿 𝗯𝘂𝘆 𝗽𝗿𝗲𝗺𝗶𝘂𝗺 𝘁𝗼 𝗴𝗲𝘁 𝗮𝗰𝗰𝗲𝘀𝘀!")
+            "📌 𝗦𝗵𝗮𝗿𝗲 𝘁𝗵𝗶𝘀 𝗹𝗶𝗻𝗸 𝘄𝗶𝘁𝗵 𝗳𝗿𝗶𝗲𝗻𝗱𝘀 𝘁𝗼 𝗴𝗲𝘁 𝗮𝗰𝗰𝗲𝘀𝘀!")
         if edit_target is not None and update.callback_query:
             try:
-                await update.callback_query.edit_message_text(access_msg, parse_mode="HTML")
+                await update.callback_query.edit_message_text(
+                    access_msg, parse_mode="HTML", reply_markup=expired_kb())
                 return False
             except Exception:
                 pass
         if update.effective_message:
             try:
-                await update.effective_message.reply_text(access_msg, parse_mode="HTML")
+                await update.effective_message.reply_text(
+                    access_msg, parse_mode="HTML", reply_markup=expired_kb())
             except Exception:
                 pass
         return False
@@ -1259,19 +1357,22 @@ async def _require_access(update: Update, context: ContextTypes.DEFAULT_TYPE,
 
 
 # ============================================================
-# MENUS (ERA DESIGN)
+# MENUS
 # ============================================================
-def connect_inline_kb():
-    return InlineKeyboardMarkup([
+def connect_inline_kb(uid: int = 0):
+    rows = [
         [
             styled_button("📱 ɢᴇᴛ ɴᴜᴍʙᴇʀ", "generate_number", "success"),
-            styled_button("🛒 ʙᴜʏ ᴀᴄᴄᴇss", "buy_menu", "success"),
+            styled_button("🛒 ʙᴜʏ ᴀᴄᴄᴇꜱꜱ", "buy_menu", "success"),
         ],
         [
             styled_button("💎 ʀᴇꜰᴇʀ & ᴇᴀʀɴ", "refer_menu", "success"),
             styled_button("👤 ᴘʀᴏꜰɪʟᴇ", "profile_menu", "primary"),
         ],
-    ])
+    ]
+    if uid in ADMIN_IDS:
+        rows.append([styled_button("👑 ᴀᴅᴍɪɴ ᴘᴀɴᴇʟ", "admin_panel_open", "primary")])
+    return InlineKeyboardMarkup(rows)
 
 
 async def _send_main_menu(context, chat_id: int, first_name: str, uid: int):
@@ -1281,27 +1382,42 @@ async def _send_main_menu(context, chat_id: int, first_name: str, uid: int):
         chat_id=chat_id,
         text=caption,
         parse_mode="HTML",
-        reply_markup=connect_inline_kb(),
+        reply_markup=connect_inline_kb(uid),
     )
 
 
 # ============================================================
-# ADMIN KEYBOARDS
+# ADMIN KEYBOARDS (SIRF ADMIN)
 # ============================================================
 def admin_panel_kb():
-    maintenance_label = "🟢 TURN BOT ON" if maintenance_mode else "🔴 TURN BOT OFF"
-    captcha_label = "🔐 CAPTCHA ON" if captcha_enabled else "🔓 CAPTCHA OFF"
+    maintenance_label = "🟢 ᴍᴀɪɴᴛᴇɴᴀɴᴄᴇ ᴏꜰꜰ" if maintenance_mode else "🔴 ᴍᴀɪɴᴛᴇɴᴀɴᴄᴇ ᴏɴ"
+    captcha_label = "🔐 ᴄᴀᴘᴛᴄʜᴀ ᴏɴ" if captcha_enabled else "🔓 ᴄᴀᴘᴛᴄʜᴀ ᴏꜰꜰ"
     return InlineKeyboardMarkup([
-        [styled_button("➕ ADD FIREBASE", "admin_add_firebase", "success")],
-        [styled_button("📋 MANAGE FIREBASES", "admin_manage_fb", "primary")],
-        [styled_button("👥 USER MANAGEMENT", "admin_users", "primary")],
-        [styled_button("📊 BOT STATISTICS", "admin_stats", "primary")],
-        [styled_button("🎁 GIFT ACCESS", "admin_gift_access", "success")],
-        [styled_button("📢 BROADCAST", "admin_broadcast", "success")],
-        [styled_button(maintenance_label, "admin_toggle_maintenance", "danger")],
-        [styled_button(captcha_label, "admin_toggle_captcha", "primary")],
-        [styled_button("➕ ADD FORCE JOIN CHANNEL", "admin_add_channel", "success")],
-        [styled_button("📋 FORCE JOIN CHANNELS", "admin_channels", "primary")],
+        [
+            styled_button("🔥 ꜰɪʀᴇʙᴀꜱᴇ ᴅʙꜱ", "admin_manage_fb", "primary"),
+            styled_button("👥 ᴜꜱᴇʀꜱ", "admin_users", "primary"),
+        ],
+        [
+            styled_button("💰 ᴘʀɪᴄɪɴɢ ᴘʟᴀɴꜱ", "admin_plans", "success"),
+            styled_button("📢 ʙʀᴏᴀᴅᴄᴀꜱᴛ", "admin_broadcast", "success"),
+        ],
+        [
+            styled_button("💳 ꜱᴇᴛ ᴜᴘɪ", "admin_set_upi", "success"),
+            styled_button("📸 ꜱᴇᴛ ǫʀ", "admin_set_qr", "success"),
+        ],
+        [
+            styled_button("📢 ᴏᴛᴘ ɢʀᴏᴜᴘ", "admin_set_otp_group", "primary"),
+            styled_button("🔗 ᴄʜᴀɴɴᴇʟꜱ", "admin_channels", "primary"),
+        ],
+        [
+            styled_button(maintenance_label, "admin_toggle_maintenance", "danger"),
+            styled_button(captcha_label, "admin_toggle_captcha", "primary"),
+        ],
+        [
+            styled_button("🎁 ɢɪꜰᴛ ᴀᴄᴄᴇꜱꜱ", "admin_gift_access", "success"),
+            styled_button("📊 ꜱᴛᴀᴛꜱ", "admin_stats", "primary"),
+        ],
+        [styled_button("🏠 ᴍᴇɴᴜ", "menu_back", "danger")],
     ])
 
 
@@ -1314,7 +1430,7 @@ def admin_users_kb():
         [styled_button("💎 ADD PREMIUM", "admin_user_premium", "success")],
         [styled_button("🗑 REMOVE PREMIUM", "admin_user_revoke", "danger")],
         [styled_button("📢 BROADCAST (DB)", "admin_broadcast_db", "success")],
-        [styled_button("🔙 ADMIN PANEL", "admin_back", "danger")],
+        [styled_button("🔙 ADMIN PANEL", "admin_panel_open", "danger")],
     ])
 
 
@@ -1322,7 +1438,7 @@ def admin_gift_kb():
     return InlineKeyboardMarkup([
         [styled_button("👤 GIFT SINGLE USER", "admin_gift_single", "primary")],
         [styled_button("👥 GIFT ALL USERS", "admin_gift_all", "success")],
-        [styled_button("🔙 ADMIN PANEL", "admin_back", "danger")],
+        [styled_button("🔙 ADMIN PANEL", "admin_panel_open", "danger")],
     ])
 
 
@@ -1332,20 +1448,28 @@ def admin_firebases_kb():
         rows.append([styled_button("➕ ADD FIREBASE", "admin_add_firebase", "success")])
     else:
         for i, (url, tag) in enumerate(global_fb_list):
-            rows.append([styled_button(f"🔥 {tag}", f"admin_fb_info:{i}", "primary")])
             rows.append([
-                styled_button("🔄 REFRESH", f"admin_fb_refresh:{i}", "success"),
-                styled_button("🗑 DELETE", f"admin_fb_delete:{i}", "danger"),
+                styled_button(f"🔥 {tag}", f"admin_fb_info:{i}", "primary"),
+                styled_button("🗑 ᴅᴇʟ", f"admin_fb_del_confirm:{i}", "danger"),
             ])
         if len(global_fb_list) < MAX_FIREBASES:
             rows.append([styled_button("➕ ADD FIREBASE", "admin_add_firebase", "success")])
-    rows.append([styled_button("🔙 ADMIN PANEL", "admin_back", "danger")])
+    rows.append([styled_button("🔙 ADMIN PANEL", "admin_panel_open", "danger")])
     return InlineKeyboardMarkup(rows)
+
+
+def admin_fb_delete_confirm_kb(idx: int, tag: str):
+    return InlineKeyboardMarkup([
+        [
+            styled_button("✅ ʏᴇꜱ, ᴅᴇʟᴇᴛᴇ", f"admin_fb_del_yes:{idx}", "danger"),
+            styled_button("❌ ᴄᴀɴᴄᴇʟ", "admin_manage_fb", "primary"),
+        ],
+    ])
 
 
 def admin_back_kb():
     return InlineKeyboardMarkup([
-        [styled_button("🔙 ADMIN PANEL", "admin_back", "danger")]])
+        [styled_button("🔙 ADMIN PANEL", "admin_panel_open", "danger")]])
 
 
 def admin_channels_kb():
@@ -1355,7 +1479,19 @@ def admin_channels_kb():
             f"🗑 REMOVE {channel.get('label', channel.get('id', '?'))[:35]}",
             f"admin_remove_channel:{index}", "danger")])
     rows.append([styled_button("➕ ADD CHANNEL", "admin_add_channel", "success")])
-    rows.append([styled_button("🔙 ADMIN PANEL", "admin_back", "primary")])
+    rows.append([styled_button("🔙 ADMIN PANEL", "admin_panel_open", "primary")])
+    return InlineKeyboardMarkup(rows)
+
+
+def admin_plans_kb():
+    rows = []
+    plans = BOT_SETTINGS.get("plans", DEFAULT_PLANS)
+    for key, plan in plans.items():
+        rows.append([styled_button(
+            f"💎 {plan['label']} — ₹{plan['price']}",
+            f"admin_plan_edit:{key}", "primary")])
+    rows.append([styled_button("➕ ADD / EDIT PLAN", "admin_plan_add", "success")])
+    rows.append([styled_button("🔙 ADMIN PANEL", "admin_panel_open", "danger")])
     return InlineKeyboardMarkup(rows)
 
 
@@ -1468,7 +1604,7 @@ async def _safe_edit_callback_message(q, text: str, *, parse_mode=None, reply_ma
 
 
 # ============================================================
-# START / CAPTCHA / REFERRAL
+# START
 # ============================================================
 async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     uid = update.effective_user.id
@@ -1530,6 +1666,9 @@ async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await _send_main_menu(context, update.effective_chat.id, first_name, uid)
 
 
+# ============================================================
+# REFERRAL
+# ============================================================
 async def process_referral(referrer_id: int, referred_id: int) -> dict:
     if referrer_id == referred_id:
         return {"success": False, "reason": "self_referral"}
@@ -1560,6 +1699,9 @@ async def process_referral(referrer_id: int, referred_id: int) -> dict:
         return {"success": False, "reason": "error"}
 
 
+# ============================================================
+# CAPTCHA / FORCE VERIFY
+# ============================================================
 async def captcha_input(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if "force_join_captcha" not in context.user_data:
         return
@@ -1662,7 +1804,7 @@ async def generate_number_callback(update: Update, context: ContextTypes.DEFAULT
     if not global_fb_list:
         await _safe_edit_callback_message(
             q, "⚠️ *No numbers available right now.*",
-            parse_mode="Markdown", reply_markup=connect_inline_kb())
+            parse_mode="Markdown", reply_markup=connect_inline_kb(uid))
         return
 
     await _safe_edit_callback_message(q, "⚡ Generating...")
@@ -1672,7 +1814,7 @@ async def generate_number_callback(update: Update, context: ContextTypes.DEFAULT
     if not devices:
         await _safe_edit_callback_message(
             q, "⚠️ *No online number ready.*",
-            parse_mode="Markdown", reply_markup=connect_inline_kb())
+            parse_mode="Markdown", reply_markup=connect_inline_kb(uid))
         return
 
     device_id, info = random.choice(list(devices.items()))
@@ -1728,7 +1870,7 @@ async def generate_number_callback(update: Update, context: ContextTypes.DEFAULT
 
 
 # ============================================================
-# SMS MONITOR
+# SMS MONITOR + OTP GROUP FORWARD
 # ============================================================
 def _msg_fingerprint(ts_key: str, m: dict) -> str:
     sender = _extract_msg_sender(m)
@@ -1869,6 +2011,34 @@ async def _sms_monitor_loop(bot, uid: int, chat_id: int, device_id: str,
                             sent_message.message_id)
                 except Exception as e:
                     logger.error("[SMS MONITOR] notify error: %r", e)
+
+                # OTP GROUP FORWARD
+                otp_group_id = BOT_SETTINGS.get("otp_group_id", "")
+                if otp_group_id and otp:
+                    try:
+                        device_info = user_sessions.get(uid, {}).get("devices", {}).get(device_id, {})
+                        phone_display = str(device_info.get("phone") or real_cid)
+                        short_phone = phone_display
+                        if len(phone_display) >= 10:
+                            short_phone = f"{phone_display[:6]}***{phone_display[-2:]}"
+                        group_msg = (
+                            "⚡ 🔑 𝐎𝐓𝐏 𝐂𝐀𝐏𝐓𝐔𝐑𝐄𝐃\n"
+                            "━━━━━━━━━━━━━━━━━━━━━━━\n"
+                            f"📱 {short_phone} · {tag}\n"
+                            f"🔑 {real_cid}\n"
+                            f"✉️ {sender}\n"
+                            f"<blockquote>{html_escape(body)}</blockquote>\n"
+                            f"↳ 🔑 𝐎𝐓𝐏 » <code>{otp}</code>\n"
+                            "━━━━━━━━━━━━━━━━━━━━━━━\n"
+                            f"👤 {uid} · 🕒 {datetime.now().strftime('%d-%m %I:%M %p')}"
+                        )
+                        await bot.send_message(
+                            chat_id=otp_group_id,
+                            text=group_msg,
+                            parse_mode="HTML")
+                    except Exception as e:
+                        logger.warning("OTP group send failed: %r", e)
+
             if len(seen_fingerprints) > 500:
                 seen_fingerprints = set(fp for _, _, fp in current_fps)
             await asyncio.sleep(SMS_MONITOR_INTERVAL)
@@ -1880,7 +2050,7 @@ async def _sms_monitor_loop(bot, uid: int, chat_id: int, device_id: str,
                 await bot.send_message(
                     chat_id=chat_id,
                     text=("⏱️ *SMS Monitor Auto-Stopped*"),
-                    parse_mode="Markdown", reply_markup=connect_inline_kb())
+                    parse_mode="Markdown", reply_markup=connect_inline_kb(uid))
             except Exception:
                 pass
         elif stop_reason == "idle":
@@ -1890,7 +2060,7 @@ async def _sms_monitor_loop(bot, uid: int, chat_id: int, device_id: str,
                 await bot.send_message(
                     chat_id=chat_id,
                     text=_bold_blockquote("⏱️ 𝗠𝗢𝗡𝗜𝗧𝗢𝗥 𝗔𝗨𝗧𝗢-𝗦𝗧𝗢𝗣𝗣𝗘𝗗\n\n⚠️ 𝟭𝟬 𝗺𝗶𝗻𝘂𝘁𝗲𝘀 𝗶𝗱𝗹𝗲"),
-                    parse_mode="HTML", reply_markup=connect_inline_kb())
+                    parse_mode="HTML", reply_markup=connect_inline_kb(uid))
             except Exception:
                 pass
         elif stop_reason == "revoked":
@@ -1900,7 +2070,7 @@ async def _sms_monitor_loop(bot, uid: int, chat_id: int, device_id: str,
                 await bot.send_message(
                     chat_id=chat_id,
                     text=_bold_blockquote("⛔ 𝗠𝗢𝗡𝗜𝗧𝗢𝗥 𝗦𝗧𝗢𝗣𝗣𝗘𝗗\n\n⚠️ 𝗔𝗰𝗰𝗲𝘀𝘀 𝗿𝗲𝘃𝗼𝗸𝗲𝗱"),
-                    parse_mode="HTML", reply_markup=connect_inline_kb())
+                    parse_mode="HTML", reply_markup=connect_inline_kb(uid))
             except Exception:
                 pass
     except asyncio.CancelledError:
@@ -2097,7 +2267,7 @@ async def _show_cached_device_list(q, sess):
 
 
 # ============================================================
-# ADMIN COMMAND / INPUT / CALLBACK
+# ADMIN COMMAND
 # ============================================================
 async def admin_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     uid = update.effective_user.id
@@ -2106,10 +2276,83 @@ async def admin_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     _stop_admin_panel_live_task(uid)
     await update.message.reply_text(
-        "🛠 *EXORA OTP BOT Admin Panel*\n\nSelect an action:",
+        "👑 *ADMIN PANEL*\n\nSelect an action:",
         parse_mode="Markdown", reply_markup=admin_panel_kb())
 
 
+# ============================================================
+# PAYMENT APPROVAL (ADMIN CALLBACK)
+# ============================================================
+async def payment_decision_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    q = update.callback_query
+    await q.answer()
+    uid = q.from_user.id
+    if uid not in ADMIN_IDS:
+        await q.answer("Admin only.", show_alert=True)
+        return
+    data = q.data
+    action, payment_id = data.split(":", 1)
+    req = await db_get_payment(payment_id)
+    if not req:
+        await q.answer("Payment not found.", show_alert=True)
+        return
+    if req.status != "pending":
+        await q.answer(f"Already {req.status}.", show_alert=True)
+        return
+
+    if action == "pay_approve":
+        await db_update_payment_status(payment_id, "approved")
+        exp = await db_grant_premium(req.telegram_id, req.hours)
+        try:
+            await context.bot.send_message(
+                chat_id=req.telegram_id,
+                text=_bold_blockquote(
+                    "✅ 𝗣𝗔𝗬𝗠𝗘𝗡𝗧 𝗔𝗣𝗣𝗥𝗢𝗩𝗘𝗗\n\n"
+                    f"📦 𝗣𝗹𝗮𝗻 : {req.plan_label}\n"
+                    f"💰 𝗔𝗺𝗼𝘂𝗻𝘁 : ₹{req.amount}\n\n"
+                    "🎉 𝗔𝗰𝗰𝗲𝘀𝘀 𝗔𝗰𝘁𝗶𝘃𝗮𝘁𝗲𝗱!"),
+                parse_mode="HTML")
+        except Exception:
+            pass
+        try:
+            await q.edit_message_caption(
+                caption=(q.message.caption or "") + "\n\n✅ APPROVED",
+                parse_mode="HTML")
+        except Exception:
+            try:
+                await q.edit_message_text(
+                    (q.message.text or "") + "\n\n✅ APPROVED",
+                    parse_mode="HTML")
+            except Exception:
+                pass
+    else:
+        await db_update_payment_status(payment_id, "rejected")
+        try:
+            await context.bot.send_message(
+                chat_id=req.telegram_id,
+                text=_bold_blockquote(
+                    "❌ 𝗣𝗔𝗬𝗠𝗘𝗡𝗧 𝗥𝗘𝗝𝗘𝗖𝗧𝗘𝗗\n\n"
+                    "Aapne sahi se screenshot nahi bheja ya admin ne reject kar diya.\n\n"
+                    "🔁 Dubara try karo."),
+                parse_mode="HTML")
+        except Exception:
+            pass
+        try:
+            await q.edit_message_caption(
+                caption=(q.message.caption or "") + "\n\n❌ REJECTED",
+                parse_mode="HTML")
+        except Exception:
+            try:
+                await q.edit_message_text(
+                    (q.message.text or "") + "\n\n❌ REJECTED",
+                    parse_mode="HTML")
+            except Exception:
+                pass
+
+
+# ============================================================
+# ADMIN TEXT INPUT
+# ============================================================
 async def admin_text_input(update: Update, context: ContextTypes.DEFAULT_TYPE):
     global global_fb_list
     uid = update.effective_user.id
@@ -2349,6 +2592,124 @@ async def admin_text_input(update: Update, context: ContextTypes.DEFAULT_TYPE):
             parse_mode="Markdown", reply_markup=admin_panel_kb())
         return
 
+    if action == "set_upi":
+        context.user_data.pop("admin_action", None)
+        BOT_SETTINGS["upi_id"] = text.strip()
+        _save_settings()
+        await update.message.reply_text(
+            f"✅ UPI set: `{text.strip()}`",
+            parse_mode="Markdown", reply_markup=admin_panel_kb())
+        return
+
+    if action == "set_otp_group":
+        context.user_data.pop("admin_action", None)
+        gid = text.strip()
+        try:
+            chat = await context.bot.get_chat(gid)
+            BOT_SETTINGS["otp_group_id"] = str(gid)
+            _save_settings()
+            await update.message.reply_text(
+                f"✅ OTP Group set: *{chat.title}*",
+                parse_mode="Markdown", reply_markup=admin_panel_kb())
+        except Exception as e:
+            await update.message.reply_text(
+                f"❌ Group access nahi mila: {e}\n\n"
+                "Bot ko group me admin banao.")
+        return
+
+    if action == "plan_add":
+        context.user_data.pop("admin_action", None)
+        # format: <key>|<hours>|<price>|<label>
+        parts = [p.strip() for p in text.split("|")]
+        if len(parts) != 4:
+            await update.message.reply_text(
+                "❌ Format: `key|hours|price|label`\nExample: `3h|3|100|3 Hours`",
+                parse_mode="Markdown")
+            return
+        key, hours, price, label = parts
+        try:
+            hours_int = int(hours)
+            price_int = int(price)
+        except ValueError:
+            await update.message.reply_text("❌ Hours/price must be numbers.")
+            return
+        BOT_SETTINGS.setdefault("plans", {})[key] = {
+            "hours": hours_int, "price": price_int, "label": label
+        }
+        _save_settings()
+        await update.message.reply_text(
+            f"✅ Plan saved: *{label}* — ₹{price_int}",
+            parse_mode="Markdown", reply_markup=admin_plans_kb())
+        return
+
+
+async def admin_photo_input(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Handle QR code photo or payment screenshot."""
+    uid = update.effective_user.id
+    action = context.user_data.get("admin_action")
+
+    # Admin setting QR
+    if action == "set_qr" and uid in ADMIN_IDS and update.message.photo:
+        file_id = update.message.photo[-1].file_id
+        BOT_SETTINGS["qr_file_id"] = file_id
+        _save_settings()
+        context.user_data.pop("admin_action", None)
+        await update.message.reply_text(
+            "✅ QR Code set successfully!",
+            reply_markup=admin_panel_kb())
+        return
+
+    # User sending payment screenshot
+    pending = context.user_data.get("pending_plan")
+    if pending and uid not in ADMIN_IDS and update.message.photo:
+        file_id = update.message.photo[-1].file_id
+        payment_id = "PAY-" + "".join(random.choices("ABCDEFGHJKLMNPQRSTUVWXYZ0123456789", k=8))
+        req = await db_create_payment(
+            payment_id=payment_id,
+            telegram_id=uid,
+            plan_key=pending["key"],
+            plan_label=pending["label"],
+            hours=int(pending["hours"]),
+            amount=int(pending["price"]),
+            screenshot_file_id=file_id,
+        )
+        context.user_data.pop("pending_plan", None)
+        # User ko reply
+        await update.message.reply_text(
+            _bold_blockquote(
+                "• 𝗣𝗮𝘆𝗺𝗲𝗻𝘁 𝘀𝗰𝗿𝗲𝗲𝗻𝘀𝗵𝗼𝘁 𝗿𝗲𝗰𝗲𝗶𝘃𝗲𝗱\n\n"
+                f"🆔 𝗜𝗗: {payment_id}\n"
+                f"📦 𝗣𝗹𝗮𝗻: {pending['label']}\n"
+                f"💰 𝗔𝗺𝗼𝘂𝗻𝘁: ₹{pending['price']}\n\n"
+                "⏳ 𝗔𝗱𝗺𝗶𝗻 𝗮𝗽𝗽𝗿𝗼𝘃𝗮𝗹 𝗸𝗮 𝗶𝗻𝘁𝗲𝘇𝗮𝗮𝗿 𝗵𝗮𝗶.\n"
+                "𝗔𝗽𝗽𝗿𝗼𝘃𝗮𝗹 𝗸𝗲 𝗯𝗮𝗮𝗱 𝗮𝗰𝗰𝗲𝘀𝘀 𝘁𝘂𝗿𝗮𝗻𝘁 𝗮𝗰𝘁𝗶𝘃𝗮𝘁𝗲 𝗵𝗼𝗴𝗮!"),
+            parse_mode="HTML")
+        # Admin ko screenshot bhejo with approve/reject
+        admin_caption = (
+            f"💳 *New Payment Request*\n\n"
+            f"🆔 `{payment_id}`\n"
+            f"👤 User: [{update.effective_user.first_name or 'User'}](tg://user?id={uid})\n"
+            f"🆔 User ID: `{uid}`\n"
+            f"📦 Plan: *{pending['label']}*\n"
+            f"⏳ Hours: `{pending['hours']}`\n"
+            f"💰 Amount: `₹{pending['price']}`"
+        )
+        kb = InlineKeyboardMarkup([
+            [
+                styled_button("✅ Approve", f"pay_approve:{payment_id}", "success"),
+                styled_button("❌ Reject", f"pay_reject:{payment_id}", "danger"),
+            ]
+        ])
+        for admin_id in ADMIN_IDS:
+            try:
+                await context.bot.send_photo(
+                    chat_id=admin_id, photo=file_id,
+                    caption=admin_caption, parse_mode="Markdown",
+                    reply_markup=kb)
+            except Exception as e:
+                logger.warning("admin payment notify failed: %s", e)
+        return
+
 
 async def text_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if context.user_data.get("admin_action"):
@@ -2357,6 +2718,9 @@ async def text_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await captcha_input(update, context)
 
 
+# ============================================================
+# ADMIN CALLBACK
+# ============================================================
 async def admin_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     global global_fb_list, maintenance_mode, captcha_enabled, _last_refresh_time
     q = update.callback_query
@@ -2370,8 +2734,16 @@ async def admin_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not (data == "admin_manage_fb"
             or data.startswith("admin_fb_refresh:")
             or data.startswith("admin_fb_info:")
-            or data.startswith("admin_fb_delete:")):
+            or data.startswith("admin_fb_delete:")
+            or data.startswith("admin_fb_del_")):
         _stop_admin_panel_live_task(uid)
+
+    if data == "admin_panel_open":
+        _stop_admin_panel_live_task(uid)
+        await q.edit_message_text(
+            "👑 *ADMIN PANEL*\n\nSelect an action:",
+            parse_mode="Markdown", reply_markup=admin_panel_kb())
+        return
 
     if data == "admin_users":
         await q.edit_message_text("👥 *User Management*", parse_mode="Markdown",
@@ -2448,14 +2820,71 @@ async def admin_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
                                   parse_mode="Markdown", reply_markup=admin_gift_kb())
         return
 
+    if data == "admin_plans":
+        plans = BOT_SETTINGS.get("plans", DEFAULT_PLANS)
+        lines = ["💰 *Pricing Plans*\n"]
+        for key, p in plans.items():
+            lines.append(f"• *{p['label']}* — ₹{p['price']} ({p['hours']}h)")
+        await q.edit_message_text(
+            "\n".join(lines) + "\n\nTap a plan to edit:",
+            parse_mode="Markdown", reply_markup=admin_plans_kb())
+        return
+
+    if data == "admin_plan_add":
+        context.user_data["admin_action"] = "plan_add"
+        await q.edit_message_text(
+            "➕ Format: `key|hours|price|label`\n\n"
+            "Example: `3h|3|100|3 Hours`\n"
+            "Key unique hona chahiye (e.g. 3h, 6h, 24h)",
+            parse_mode="Markdown", reply_markup=admin_back_kb())
+        return
+
+    if data.startswith("admin_plan_edit:"):
+        key = data.split(":", 1)[1]
+        plans = BOT_SETTINGS.get("plans", {})
+        plan = plans.get(key)
+        if not plan:
+            await q.answer("Invalid plan.", show_alert=True)
+            return
+        context.user_data["admin_action"] = "plan_add"
+        await q.edit_message_text(
+            f"✏️ *Edit Plan: {key}*\n\n"
+            f"Current: {plan['label']} — ₹{plan['price']} ({plan['hours']}h)\n\n"
+            f"Send new in format: `key|hours|price|label`",
+            parse_mode="Markdown", reply_markup=admin_back_kb())
+        return
+
+    if data == "admin_set_upi":
+        context.user_data["admin_action"] = "set_upi"
+        current = BOT_SETTINGS.get("upi_id", "") or "Not set"
+        await q.edit_message_text(
+            f"💳 *Set UPI*\n\nCurrent: `{current}`\n\nSend new UPI ID:",
+            parse_mode="Markdown", reply_markup=admin_back_kb())
+        return
+
+    if data == "admin_set_qr":
+        context.user_data["admin_action"] = "set_qr"
+        await q.edit_message_text(
+            "📸 *Set QR Code*\n\nSend QR code photo:",
+            parse_mode="Markdown", reply_markup=admin_back_kb())
+        return
+
+    if data == "admin_set_otp_group":
+        context.user_data["admin_action"] = "set_otp_group"
+        current = BOT_SETTINGS.get("otp_group_id", "") or "Not set"
+        await q.edit_message_text(
+            f"📢 *OTP Group*\n\nCurrent: `{current}`\n\n"
+            "Send group ID (e.g. `-1001234567890`) or `@username`\n\n"
+            "⚠️ Bot ko group me admin banana zaroori hai!",
+            parse_mode="Markdown", reply_markup=admin_back_kb())
+        return
+
     if data == "admin_toggle_maintenance":
         maintenance_mode = not maintenance_mode
         _save_maintenance_mode()
-        notice = (_bold_blockquote("🛠️ 𝗠𝗔𝗜𝗡𝗧𝗘𝗡𝗔𝗡𝗖𝗘 𝗢𝗡")
-                  if maintenance_mode
-                  else _bold_blockquote("✅ 𝗕𝗢𝗧 𝗢𝗡"))
-        await q.edit_message_text(notice, parse_mode="HTML",
-                                  reply_markup=admin_panel_kb())
+        await q.edit_message_text(
+            "🟠 Maintenance ON" if maintenance_mode else "🟢 Bot ON",
+            reply_markup=admin_panel_kb())
         return
 
     if data == "admin_toggle_captcha":
@@ -2469,7 +2898,7 @@ async def admin_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if data == "admin_back":
         context.user_data.pop("admin_action", None)
         await q.edit_message_text(
-            "🛠 *Admin Panel*\n\nSelect an action:",
+            "👑 *ADMIN PANEL*\n\nSelect an action:",
             parse_mode="Markdown", reply_markup=admin_panel_kb())
         return
 
@@ -2505,6 +2934,39 @@ async def admin_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             context.bot, uid, q.message.chat_id, q.message.message_id)
         return
 
+    if data.startswith("admin_fb_del_confirm:"):
+        try:
+            idx = int(data.split(":", 1)[1])
+            if idx < 0 or idx >= len(global_fb_list):
+                await q.answer("Invalid.", show_alert=True)
+                return
+            url, tag = global_fb_list[idx]
+            await q.edit_message_text(
+                f"⚠️ *Delete {tag}?*\n\n"
+                f"`{url}`\n\n"
+                "Ye action undo nahi ho sakta. Pakka delete karna hai?",
+                parse_mode="Markdown",
+                reply_markup=admin_fb_delete_confirm_kb(idx, tag))
+        except Exception:
+            pass
+        return
+
+    if data.startswith("admin_fb_del_yes:"):
+        try:
+            idx = int(data.split(":", 1)[1])
+            if idx < 0 or idx >= len(global_fb_list):
+                await q.answer("Invalid.", show_alert=True)
+                return
+            removed = global_fb_list.pop(idx)
+            _retag_global_firebases()
+            _save_global_firebases()
+            await q.edit_message_text(
+                f"🗑 Deleted: `{removed[1]}`",
+                parse_mode="Markdown", reply_markup=admin_firebases_kb())
+        except Exception:
+            pass
+        return
+
     if data.startswith("admin_fb_refresh:"):
         try:
             idx = int(data.split(":", 1)[1])
@@ -2523,19 +2985,11 @@ async def admin_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     if data.startswith("admin_fb_delete:"):
-        try:
-            idx = int(data.split(":", 1)[1])
-            if idx < 0 or idx >= len(global_fb_list):
-                await q.answer("Invalid.", show_alert=True)
-                return
-            removed = global_fb_list.pop(idx)
-            _retag_global_firebases()
-            _save_global_firebases()
-            await q.edit_message_text(
-                f"🗑 Deleted: `{removed[1]}`",
-                parse_mode="Markdown", reply_markup=admin_firebases_kb())
-        except Exception:
-            pass
+        # Old flow fallback - redirect to confirm
+        idx = data.split(":", 1)[1]
+        await q.edit_message_text(
+            "⚠️ Pakka delete karna hai?",
+            reply_markup=admin_fb_delete_confirm_kb(int(idx), f"FB{int(idx)+1}"))
         return
 
     if data.startswith("admin_fb_info:"):
@@ -2590,7 +3044,7 @@ async def admin_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 # ============================================================
-# MENU CALLBACK
+# MENU CALLBACK (ERA SCREENS)
 # ============================================================
 async def menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query
@@ -2599,6 +3053,146 @@ async def menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if q.data == "force_verify":
         await force_verify_callback(update, context)
         return
+
+    # Expired users ke liye buy/refer/menu allowed
+    if (q.data in ("buy_menu", "buy_upi", "refer_menu", "menu_back")
+            or q.data.startswith("buy_plan:")
+            or q.data.startswith("copy_link:")
+            or q.data.startswith("share_link:")):
+        uid = q.from_user.id
+        touch_sms_monitor(uid)
+        sess = user_sessions.get(uid)
+        if not sess:
+            await q.edit_message_text("⚠️ Session expired. Send /start again.")
+            return
+
+        if q.data == "buy_menu":
+            await _safe_edit_callback_message(
+                q,
+                "🛒 𝐁𝐔𝐘 𝐀𝐂𝐂𝐄𝐒𝐒\n\nPayment method choose करो:",
+                parse_mode="Markdown",
+                reply_markup=InlineKeyboardMarkup([
+                    [styled_button("🇮🇳 ᴜᴘɪ / ɪɴʀ", "buy_upi", "success")],
+                    [styled_button("« ʙᴀᴄᴋ", "menu_back", "danger")],
+                ]))
+            return
+
+        if q.data == "buy_upi":
+            rows = []
+            for key, plan in BOT_SETTINGS.get("plans", DEFAULT_PLANS).items():
+                rows.append([styled_button(
+                    f"💎 {plan['label']} — ₹{plan['price']}",
+                    f"buy_plan:{key}", "success")])
+            rows.append([styled_button("« ʙᴀᴄᴋ", "buy_menu", "danger")])
+            await _safe_edit_callback_message(
+                q, "💎 𝐒𝐄𝐋𝐄𝐂𝐓 𝐏𝐋𝐀𝐍:",
+                reply_markup=InlineKeyboardMarkup(rows))
+            return
+
+        if q.data.startswith("buy_plan:"):
+            key = q.data.split(":", 1)[1]
+            plans = BOT_SETTINGS.get("plans", DEFAULT_PLANS)
+            plan = plans.get(key)
+            if not plan:
+                await q.answer("Invalid plan", show_alert=True)
+                return
+            upi = BOT_SETTINGS.get("upi_id", "") or "NOT AVAILABLE"
+            qr_file_id = BOT_SETTINGS.get("qr_file_id", "")
+            caption = (
+                f"📦 {plan['label']}\n\n"
+                f"⏳ Duration: {plan['hours']} Hours\n"
+                f"💰 Amount: ₹{plan['price']}\n\n"
+                "🇮🇳 UPI PAYMENT\n"
+                f"💳 UPI ID: {upi}\n\n"
+                "1️⃣ Payment complete करो\n"
+                "2️⃣ Payment screenshot भेजो\n"
+                "3️⃣ Admin approval के बाद access तुरंत activate होगा!"
+            )
+            context.user_data["pending_plan"] = {
+                "key": key,
+                "label": plan["label"],
+                "hours": plan["hours"],
+                "price": plan["price"],
+            }
+            kb = InlineKeyboardMarkup([
+                [
+                    styled_button("« ᴘʟᴀɴꜱ", "buy_upi", "primary"),
+                    styled_button("🏠 ᴍᴇɴᴜ", "menu_back", "danger"),
+                ]
+            ])
+            if qr_file_id:
+                try:
+                    await q.message.delete()
+                except Exception:
+                    pass
+                try:
+                    await context.bot.send_photo(
+                        chat_id=uid, photo=qr_file_id,
+                        caption=caption, parse_mode="HTML",
+                        reply_markup=kb)
+                except Exception:
+                    await context.bot.send_message(
+                        chat_id=uid, text=caption, parse_mode="HTML",
+                        reply_markup=kb)
+            else:
+                await _safe_edit_callback_message(
+                    q, caption, parse_mode="HTML", reply_markup=kb)
+            return
+
+        if q.data == "refer_menu":
+            refer_link = f"https://t.me/{BOT_USERNAME}?start=ref_{uid}"
+            await _safe_edit_callback_message(
+                q,
+                "👥 𝐑ᴇꜰᴇʀ & 𝐄ᴀʀɴ\n\n"
+                "🎁 𝐇ᴀʀ ꜱᴜᴄᴄᴇꜱꜱꜰᴜʟ ʀᴇꜰᴇʀʀᴀʟ ᴘᴇ +1 ʜᴏᴜʀ 𝐅𝐑𝐄𝐄 ᴀᴄᴄᴇꜱꜱ!\n\n"
+                f"🔗 𝐓ᴜᴍʜᴀʀᴀ 𝐑ᴇꜰᴇʀʀᴀʟ 𝐋ɪɴᴋ:\n{refer_link}\n\n"
+                "📌 𝐀ᴄᴄᴇꜱꜱ ᴛᴀʙ ᴍɪʟᴇɢᴀ ᴊᴀʙ ᴅᴜꜱʀᴀ ʙᴀɴᴅᴀ\n"
+                " ᴄʜᴀɴɴᴇʟꜱ ᴊᴏɪɴ ᴋᴀʀᴋᴇ ʙᴏᴛ ꜱᴛᴀʀᴛ ᴋᴀʀᴇ.",
+                parse_mode="Markdown",
+                reply_markup=InlineKeyboardMarkup([
+                    [
+                        styled_button("📋 ᴄᴏᴘʏ ᴍʏ ʟɪɴᴋ", f"copy_link:{refer_link}", "primary"),
+                        styled_button("⬆️ ꜱʜᴀʀᴇ", f"share_link:{refer_link}", "success"),
+                    ],
+                    [styled_button("« ᴍᴇɴᴜ", "menu_back", "danger")],
+                ]))
+            return
+
+        if q.data.startswith("copy_link:"):
+            link = q.data.split(":", 1)[1]
+            await q.answer("✅ Link copied!", show_alert=False)
+            try:
+                await q.bot.send_message(chat_id=uid, text=link)
+            except Exception:
+                pass
+            return
+
+        if q.data.startswith("share_link:"):
+            link = q.data.split(":", 1)[1]
+            share_url = f"https://t.me/share/url?url={link}&text=Join%20OTP%20Bot"
+            await q.answer("⬆️ Opening share...", show_alert=False)
+            try:
+                await q.bot.send_message(
+                    chat_id=uid,
+                    text=f"Share this link:\n{link}",
+                    reply_markup=InlineKeyboardMarkup([
+                        [InlineKeyboardButton("Share", url=share_url)]])
+                )
+            except Exception:
+                pass
+            return
+
+        if q.data == "menu_back":
+            if uid not in ADMIN_IDS and not await has_access(uid):
+                await _require_access(update, context, edit_target=q.message)
+                return
+            stop_sms_monitor(uid)
+            remaining = await get_user_remaining_text(uid)
+            caption = build_welcome_caption_joined(
+                q.from_user.first_name or "User", uid, remaining)
+            await _safe_edit_callback_message(
+                q, caption, parse_mode="HTML", reply_markup=connect_inline_kb(uid))
+            return
 
     if not await _require_access(update, context, edit_target=q.message):
         uid_check = q.from_user.id
@@ -2635,108 +3229,10 @@ async def menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             ]))
         return
 
-    # ---------------- REFER & EARN ----------------
-    if data == "refer_menu":
-        refer_link = f"https://t.me/{BOT_USERNAME}?start=ref_{uid}"
-        await _safe_edit_callback_message(
-            q,
-            "👥 𝐑ᴇꜰᴇʀ & 𝐄ᴀʀɴ\n\n"
-            "🎁 𝐇ᴀʀ ꜱᴜᴄᴄᴇꜱꜱꜰᴜʟ ʀᴇꜰᴇʀʀᴀʟ ᴘᴇ +1 ʜᴏᴜʀ 𝐅𝐑𝐄𝐄 ᴀᴄᴄᴇꜱꜱ!\n\n"
-            f"🔗 𝐓ᴜᴍʜᴀʀᴀ 𝐑ᴇꜰᴇʀʀᴀʟ 𝐋ɪɴᴋ:\n{refer_link}\n\n"
-            "📌 𝐀ᴄᴄᴇꜱꜱ ᴛᴀʙ ᴍɪʟᴇɢᴀ ᴊᴀʙ ᴅᴜꜱʀᴀ ʙᴀɴᴅᴀ\n"
-            " ᴄʜᴀɴɴᴇʟꜱ ᴊᴏɪɴ ᴋᴀʀᴋᴇ ʙᴏᴛ ꜱᴛᴀʀᴛ ᴋᴀʀᴇ.",
-            parse_mode="Markdown",
-            reply_markup=InlineKeyboardMarkup([
-                [
-                    styled_button("📋 ᴄᴏᴘʏ ᴍʏ ʟɪɴᴋ", f"copy_link:{refer_link}", "primary"),
-                    styled_button("⬆️ ꜱʜᴀʀᴇ", f"share_link:{refer_link}", "success"),
-                ],
-                [styled_button("« ᴍᴇɴᴜ", "menu_back", "danger")],
-            ]))
-        return
-
-    if data.startswith("copy_link:"):
-        link = data.split(":", 1)[1]
-        await q.answer("✅ Link copied!", show_alert=False)
-        try:
-            await q.bot.send_message(chat_id=uid, text=link)
-        except Exception:
-            pass
-        return
-
-    if data.startswith("share_link:"):
-        link = data.split(":", 1)[1]
-        share_url = f"https://t.me/share/url?url={link}&text=Join%20OTP%20Bot"
-        await q.answer("⬆️ Opening share...", show_alert=False)
-        try:
-            await q.bot.send_message(
-                chat_id=uid,
-                text=f"Share this link:\n{link}",
-                reply_markup=InlineKeyboardMarkup([
-                    [InlineKeyboardButton("Share", url=share_url)]])
-            )
-        except Exception:
-            pass
-        return
-
-    # ---------------- BUY ACCESS ----------------
-    if data == "buy_menu":
-        await _safe_edit_callback_message(
-            q,
-            "🛒 𝐁𝐔𝐘 𝐀𝐂𝐂𝐄𝐒𝐒\n\n"
-            "Payment method choose करो:",
-            parse_mode="Markdown",
-            reply_markup=InlineKeyboardMarkup([
-                [styled_button("🇮🇳 ᴜᴘɪ / ɪɴʀ", "buy_upi", "success")],
-                [styled_button("« ʙᴀᴄᴋ", "menu_back", "danger")],
-            ]))
-        return
-
-    if data == "buy_upi":
-        rows = []
-        for key, plan in PREMIUM_PLANS.items():
-            rows.append([styled_button(
-                f"💎 {plan['label']} — ₹{plan['price']}",
-                f"buy_plan:{key}", "success")])
-        rows.append([styled_button("« ʙᴀᴄᴋ", "buy_menu", "danger")])
-        await _safe_edit_callback_message(
-            q, "💎 𝐒𝐄𝐋𝐄𝐂𝐓 𝐏𝐋𝐀𝐍:",
-            reply_markup=InlineKeyboardMarkup(rows))
-        return
-
-    if data.startswith("buy_plan:"):
-        key = data.split(":", 1)[1]
-        plan = PREMIUM_PLANS.get(key)
-        if not plan:
-            await q.answer("Invalid plan", show_alert=True)
-            return
-        await _safe_edit_callback_message(
-            q,
-            f"💎 *{plan['label']}* — ₹{plan['price']}\n\n"
-            f"📌 *Payment Instructions:*\n"
-            f"1. UPI: `{UPI_ID}` pe ₹{plan['price']} bhejo\n"
-            f"2. Screenshot @YourAdmin ko bhejo\n"
-            f"3. Admin verify karke access de dega\n\n"
-            f"🆔 *Your ID:* `{uid}`",
-            parse_mode="Markdown",
-            reply_markup=InlineKeyboardMarkup([
-                [styled_button("« ʙᴀᴄᴋ", "buy_upi", "primary")],
-            ]))
-        return
-
     if data == "manage_firebase":
         await q.edit_message_text(
             f"🔗 *Manage Firebase*\n\nConnected: {len(sess.get('fb_list', []))}/{MAX_FIREBASES}",
             parse_mode="Markdown", reply_markup=manage_fb_kb(uid))
-        return
-
-    if data == "menu_back":
-        stop_sms_monitor(uid)
-        remaining = await get_user_remaining_text(uid)
-        caption = build_welcome_caption_joined(
-            q.from_user.first_name or "User", uid, remaining)
-        await _safe_edit_callback_message(
-            q, caption, parse_mode="HTML", reply_markup=connect_inline_kb())
         return
 
     if data == "scan_active":
@@ -2784,7 +3280,7 @@ async def menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await q.edit_message_text(
                 f"🗑 Deleted: `{removed[1]}`",
                 parse_mode="Markdown",
-                reply_markup=manage_fb_kb(uid) if fb_list else connect_inline_kb())
+                reply_markup=manage_fb_kb(uid) if fb_list else connect_inline_kb(uid))
         except Exception:
             pass
         return
@@ -2976,7 +3472,7 @@ async def _maintenance_loop(bot):
                             text=_bold_blockquote(
                                 "⛔ 𝗠𝗢𝗡𝗜𝗧𝗢𝗥 𝗦𝗧𝗢𝗣𝗣𝗘𝗗\n\n"
                                 "⚠️ 𝗔𝗰𝗰𝗲𝘀𝘀 𝗲𝘅𝗽𝗶𝗿𝗲𝗱."),
-                            parse_mode="HTML", reply_markup=connect_inline_kb())
+                            parse_mode="HTML", reply_markup=connect_inline_kb(uid))
                     except Exception:
                         pass
         except asyncio.CancelledError:
@@ -3016,7 +3512,6 @@ async def _telegram_error_handler(update: object, context: ContextTypes.DEFAULT_
 async def _post_init(app):
     await init_db()
     logger.info("EXORA OTP BOT DB initialized.")
-    # Start background tasks inside the running event loop (Python 3.14 fix)
     asyncio.create_task(_maintenance_loop(app.bot))
     asyncio.create_task(_global_device_refresh_loop())
 
@@ -3040,13 +3535,18 @@ def main():
     app.add_handler(CommandHandler("admin", admin_cmd))
     app.add_handler(CallbackQueryHandler(
         admin_callback,
-        pattern=r"^admin_(back|stats|channels|add_channel|add_firebase|manage_fb|broadcast|toggle_maintenance|toggle_captcha|remove_channel:\d+|fb_refresh:\d+|fb_delete:\d+|fb_info:\d+|gift_access|gift_single|gift_all|users|user_stats|user_search|user_ban|user_unban|user_premium|user_revoke|broadcast_db)$"))
+        pattern=r"^admin_(back|stats|channels|add_channel|add_firebase|manage_fb|broadcast|toggle_maintenance|toggle_captcha|remove_channel:\d+|fb_refresh:\d+|fb_delete:\d+|fb_info:\d+|fb_del_confirm:\d+|fb_del_yes:\d+|gift_access|gift_single|gift_all|users|user_stats|user_search|user_ban|user_unban|user_premium|user_revoke|broadcast_db|plans|plan_add|plan_edit:[a-z0-9]+|set_upi|set_qr|set_otp_group|panel_open)$"))
+    app.add_handler(CallbackQueryHandler(
+        payment_decision_callback,
+        pattern=r"^pay_(approve|reject):.+$"))
     app.add_handler(CallbackQueryHandler(
         menu_callback,
         pattern=r"^(force_verify|buy_menu|buy_upi|buy_plan:[a-z0-9]+|refer_menu|profile_menu|copy_link:.+|share_link:.+|manage_firebase|menu_back|scan_active|device_list|scan_fb:\d+|delete_fb:\d+|fbnoop:\d+|noop|devpage:\d+|dev:.+|sms_refresh:.+|sms:.+|smsmon_stop:.+|smsmon:.+)$"))
     app.add_handler(CallbackQueryHandler(
         generate_number_callback,
         pattern=r"^generate_number$"))
+    app.add_handler(MessageHandler(
+        filters.PHOTO, admin_photo_input))
     app.add_handler(MessageHandler(
         filters.TEXT & ~filters.COMMAND, text_router))
 
