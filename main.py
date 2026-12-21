@@ -1,17 +1,7 @@
 
 #!/usr/bin/env python3
 """
-EXORA OTP BOT — FINAL (Single File)
-- PostgreSQL Persistent User Database
-- New user 30 min free trial (one-time)
-- Referral: 1 refer = 1 hour (stackable)
-- Buy system (UPI + QR + Screenshot Admin Approve/Reject)
-- Force Join + Captcha
-- Multi-Firebase (40) with Delete Confirm
-- SMS Monitor + OTP Group Auto-Forward
-- Dynamic Pricing Plans + Set UPI/QR
-- Admin Panel (Admin Only)
-- Python 3.14 Fixed
+EXORA OTP BOT — FINAL (Single File, All Fixes Applied)
 """
 
 import os
@@ -188,7 +178,7 @@ class PaymentRequest(Base):
     telegram_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
     plan_key: Mapped[str] = mapped_column(String(16), nullable=False)
     plan_label: Mapped[str] = mapped_column(String(64), nullable=False)
-    hours: Mapped[float] = mapped_column(Integer, nullable=False)
+    hours: Mapped[int] = mapped_column(Integer, nullable=False)
     amount: Mapped[int] = mapped_column(Integer, nullable=False)
     screenshot_file_id: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     status: Mapped[str] = mapped_column(String(16), default="pending", nullable=False)
@@ -970,12 +960,11 @@ async def fetch_devices_from_one(fb_url: str, fb_tag: str,
                         ext = extract_phone_from_messages(m_data)
                         if ext:
                             phone = ext
-                if not phone:
-                    continue
+                # FIX: phone na mile to bhi include karo (skip nahi)
                 prefixed_id = f"{fb_tag}|{cid}"
                 result[prefixed_id] = {
                     "name": _get_device_name(info, cid),
-                    "phone": phone,
+                    "phone": phone or "",
                     "raw": info,
                     "online": is_online,
                     "fb_url": fb_url,
@@ -1387,7 +1376,7 @@ async def _send_main_menu(context, chat_id: int, first_name: str, uid: int):
 
 
 # ============================================================
-# ADMIN KEYBOARDS (SIRF ADMIN)
+# ADMIN KEYBOARDS
 # ============================================================
 def admin_panel_kb():
     maintenance_label = "🟢 ᴍᴀɪɴᴛᴇɴᴀɴᴄᴇ ᴏꜰꜰ" if maintenance_mode else "🔴 ᴍᴀɪɴᴛᴇɴᴀɴᴄᴇ ᴏɴ"
@@ -1458,7 +1447,7 @@ def admin_firebases_kb():
     return InlineKeyboardMarkup(rows)
 
 
-def admin_fb_delete_confirm_kb(idx: int, tag: str):
+def admin_fb_delete_confirm_kb(idx: int):
     return InlineKeyboardMarkup([
         [
             styled_button("✅ ʏᴇꜱ, ᴅᴇʟᴇᴛᴇ", f"admin_fb_del_yes:{idx}", "danger"),
@@ -1487,23 +1476,29 @@ def admin_plans_kb():
     rows = []
     plans = BOT_SETTINGS.get("plans", DEFAULT_PLANS)
     for key, plan in plans.items():
-        rows.append([styled_button(
-            f"💎 {plan['label']} — ₹{plan['price']}",
-            f"admin_plan_edit:{key}", "primary")])
-    rows.append([styled_button("➕ ADD / EDIT PLAN", "admin_plan_add", "success")])
+        rows.append([
+            styled_button(f"💎 {plan['label']} — ₹{plan['price']}",
+                          f"admin_plan_edit:{key}", "primary"),
+            styled_button("🗑 ᴅᴇʟᴇᴛᴇ",
+                          f"admin_plan_del_confirm:{key}", "danger"),
+        ])
+    rows.append([styled_button("➕ ADD NEW PLAN", "admin_plan_add", "success")])
     rows.append([styled_button("🔙 ADMIN PANEL", "admin_panel_open", "danger")])
     return InlineKeyboardMarkup(rows)
+
+
+def admin_plan_delete_confirm_kb(key: str, label: str):
+    return InlineKeyboardMarkup([
+        [
+            styled_button("✅ ʏᴇꜱ, ᴅᴇʟᴇᴛᴇ", f"admin_plan_del_yes:{key}", "danger"),
+            styled_button("❌ ᴄᴀɴᴄᴇʟ", "admin_plans", "primary"),
+        ],
+    ])
 
 
 # ============================================================
 # ADMIN PANEL LIVE
 # ============================================================
-def _seconds_until_next_refresh() -> int:
-    elapsed = time.monotonic() - _last_refresh_time
-    remaining = ADMIN_DEVICE_REFRESH_INTERVAL - elapsed
-    return max(0, int(remaining))
-
-
 def _build_admin_fb_text() -> str:
     if not global_fb_list:
         return ("📋 *Manage Firebases*\n\nAbhi koi Firebase add nahi hai.")
@@ -1638,6 +1633,9 @@ async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
                         logger.warning("referral notify failed: %s", exc)
             except (ValueError, TypeError):
                 pass
+
+    # FIX: session bana do pehle, taaki expired par bhi Session expired na aaye
+    await _ensure_session(uid)
 
     if not await _require_access(update, context):
         return
@@ -1790,7 +1788,7 @@ async def force_verify_callback(update: Update, context: ContextTypes.DEFAULT_TY
 
 
 # ============================================================
-# GENERATE NUMBER
+# GENERATE NUMBER (FIX: live refresh if cache empty)
 # ============================================================
 async def generate_number_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query
@@ -1810,6 +1808,14 @@ async def generate_number_callback(update: Update, context: ContextTypes.DEFAULT
     await _safe_edit_callback_message(q, "⚡ Generating...")
     devices = dict(global_device_cache.get("devices") or {})
     sess["fb_list"] = list(global_fb_list)
+
+    # FIX: agar cache khali hai to live refresh karo
+    if not devices:
+        try:
+            await refresh_global_device_cache()
+            devices = dict(global_device_cache.get("devices") or {})
+        except Exception as exc:
+            logger.warning("live refresh failed: %s", exc)
 
     if not devices:
         await _safe_edit_callback_message(
@@ -2281,7 +2287,7 @@ async def admin_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 # ============================================================
-# PAYMENT APPROVAL (ADMIN CALLBACK)
+# PAYMENT APPROVAL
 # ============================================================
 async def payment_decision_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query
@@ -2604,51 +2610,72 @@ async def admin_text_input(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if action == "set_otp_group":
         context.user_data.pop("admin_action", None)
         gid = text.strip()
+        logger.info(f"[OTP GROUP] trying to set: {gid}")
         try:
             chat = await context.bot.get_chat(gid)
             BOT_SETTINGS["otp_group_id"] = str(gid)
             _save_settings()
+            logger.info(f"[OTP GROUP] saved: {gid} -> {chat.title}")
             await update.message.reply_text(
                 f"✅ OTP Group set: *{chat.title}*",
                 parse_mode="Markdown", reply_markup=admin_panel_kb())
         except Exception as e:
+            logger.error(f"[OTP GROUP] failed: {e}")
             await update.message.reply_text(
                 f"❌ Group access nahi mila: {e}\n\n"
-                "Bot ko group me admin banao.")
+                "Bot ko group me admin banao aur try karo.")
         return
 
-    if action == "plan_add":
-        context.user_data.pop("admin_action", None)
-        # format: <key>|<hours>|<price>|<label>
-        parts = [p.strip() for p in text.split("|")]
-        if len(parts) != 4:
-            await update.message.reply_text(
-                "❌ Format: `key|hours|price|label`\nExample: `3h|3|100|3 Hours`",
-                parse_mode="Markdown")
-            return
-        key, hours, price, label = parts
+    # Plan Add Step 1: hours
+    if action == "plan_add_hours":
         try:
-            hours_int = int(hours)
-            price_int = int(price)
+            hours = int(text.strip())
+            if hours <= 0:
+                raise ValueError
         except ValueError:
-            await update.message.reply_text("❌ Hours/price must be numbers.")
+            await update.message.reply_text(
+                "❌ Sirf number bhejein (e.g. `3`).", parse_mode="Markdown")
             return
+        context.user_data["plan_add_hours"] = hours
+        context.user_data["admin_action"] = "plan_add_price"
+        await update.message.reply_text(
+            f"✅ Hours: *{hours}*\n\n"
+            "Step 2: Ab *Price (₹)* bhejein.\n"
+            "Example: `100`",
+            parse_mode="Markdown")
+        return
+
+    # Plan Add Step 2: price
+    if action == "plan_add_price":
+        try:
+            price = int(text.strip())
+            if price <= 0:
+                raise ValueError
+        except ValueError:
+            await update.message.reply_text(
+                "❌ Sirf number bhejein (e.g. `100`).", parse_mode="Markdown")
+            return
+        hours = context.user_data.pop("plan_add_hours", 0)
+        context.user_data.pop("admin_action", None)
+        if not hours:
+            await update.message.reply_text("❌ Kuch galat ho gaya. Dubara try karo.")
+            return
+        key = f"{hours}h"
+        label = f"{hours} Hours" if hours > 1 else "1 Hour"
         BOT_SETTINGS.setdefault("plans", {})[key] = {
-            "hours": hours_int, "price": price_int, "label": label
+            "hours": hours, "price": price, "label": label,
         }
         _save_settings()
         await update.message.reply_text(
-            f"✅ Plan saved: *{label}* — ₹{price_int}",
+            f"✅ *Plan Saved!*\n\n💎 {label} — ₹{price}",
             parse_mode="Markdown", reply_markup=admin_plans_kb())
         return
 
 
 async def admin_photo_input(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Handle QR code photo or payment screenshot."""
     uid = update.effective_user.id
     action = context.user_data.get("admin_action")
 
-    # Admin setting QR
     if action == "set_qr" and uid in ADMIN_IDS and update.message.photo:
         file_id = update.message.photo[-1].file_id
         BOT_SETTINGS["qr_file_id"] = file_id
@@ -2659,12 +2686,11 @@ async def admin_photo_input(update: Update, context: ContextTypes.DEFAULT_TYPE):
             reply_markup=admin_panel_kb())
         return
 
-    # User sending payment screenshot
     pending = context.user_data.get("pending_plan")
     if pending and uid not in ADMIN_IDS and update.message.photo:
         file_id = update.message.photo[-1].file_id
         payment_id = "PAY-" + "".join(random.choices("ABCDEFGHJKLMNPQRSTUVWXYZ0123456789", k=8))
-        req = await db_create_payment(
+        await db_create_payment(
             payment_id=payment_id,
             telegram_id=uid,
             plan_key=pending["key"],
@@ -2674,7 +2700,6 @@ async def admin_photo_input(update: Update, context: ContextTypes.DEFAULT_TYPE):
             screenshot_file_id=file_id,
         )
         context.user_data.pop("pending_plan", None)
-        # User ko reply
         await update.message.reply_text(
             _bold_blockquote(
                 "• 𝗣𝗮𝘆𝗺𝗲𝗻𝘁 𝘀𝗰𝗿𝗲𝗲𝗻𝘀𝗵𝗼𝘁 𝗿𝗲𝗰𝗲𝗶𝘃𝗲𝗱\n\n"
@@ -2684,7 +2709,6 @@ async def admin_photo_input(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 "⏳ 𝗔𝗱𝗺𝗶𝗻 𝗮𝗽𝗽𝗿𝗼𝘃𝗮𝗹 𝗸𝗮 𝗶𝗻𝘁𝗲𝘇𝗮𝗮𝗿 𝗵𝗮𝗶.\n"
                 "𝗔𝗽𝗽𝗿𝗼𝘃𝗮𝗹 𝗸𝗲 𝗯𝗮𝗮𝗱 𝗮𝗰𝗰𝗲𝘀𝘀 𝘁𝘂𝗿𝗮𝗻𝘁 𝗮𝗰𝘁𝗶𝘃𝗮𝘁𝗲 𝗵𝗼𝗴𝗮!"),
             parse_mode="HTML")
-        # Admin ko screenshot bhejo with approve/reject
         admin_caption = (
             f"💳 *New Payment Request*\n\n"
             f"🆔 `{payment_id}`\n"
@@ -2820,6 +2844,7 @@ async def admin_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
                                   parse_mode="Markdown", reply_markup=admin_gift_kb())
         return
 
+    # ---------------- PRICING PLANS ----------------
     if data == "admin_plans":
         plans = BOT_SETTINGS.get("plans", DEFAULT_PLANS)
         lines = ["💰 *Pricing Plans*\n"]
@@ -2831,11 +2856,11 @@ async def admin_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     if data == "admin_plan_add":
-        context.user_data["admin_action"] = "plan_add"
+        context.user_data["admin_action"] = "plan_add_hours"
         await q.edit_message_text(
-            "➕ Format: `key|hours|price|label`\n\n"
-            "Example: `3h|3|100|3 Hours`\n"
-            "Key unique hona chahiye (e.g. 3h, 6h, 24h)",
+            "➕ *Add New Plan*\n\n"
+            "Step 1: Kitne *Hours* ka plan hai?\n"
+            "Example: `3` (ya `24`)",
             parse_mode="Markdown", reply_markup=admin_back_kb())
         return
 
@@ -2846,14 +2871,40 @@ async def admin_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not plan:
             await q.answer("Invalid plan.", show_alert=True)
             return
-        context.user_data["admin_action"] = "plan_add"
+        context.user_data["admin_action"] = "plan_add_hours"
         await q.edit_message_text(
             f"✏️ *Edit Plan: {key}*\n\n"
             f"Current: {plan['label']} — ₹{plan['price']} ({plan['hours']}h)\n\n"
-            f"Send new in format: `key|hours|price|label`",
+            f"Step 1: Naye *Hours* bhejein (e.g. `3`)",
             parse_mode="Markdown", reply_markup=admin_back_kb())
         return
 
+    if data.startswith("admin_plan_del_confirm:"):
+        key = data.split(":", 1)[1]
+        plans = BOT_SETTINGS.get("plans", {})
+        plan = plans.get(key)
+        if not plan:
+            await q.answer("Invalid plan.", show_alert=True)
+            return
+        await q.edit_message_text(
+            f"⚠️ *Delete plan {plan['label']} (₹{plan['price']})?*\n\n"
+            "Pakka delete karna hai?",
+            parse_mode="Markdown",
+            reply_markup=admin_plan_delete_confirm_kb(key, plan['label']))
+        return
+
+    if data.startswith("admin_plan_del_yes:"):
+        key = data.split(":", 1)[1]
+        plans = BOT_SETTINGS.get("plans", {})
+        if key in plans:
+            plans.pop(key)
+            _save_settings()
+        await q.edit_message_text(
+            f"🗑 Plan deleted: `{key}`",
+            parse_mode="Markdown", reply_markup=admin_plans_kb())
+        return
+
+    # ---------------- SETTINGS ----------------
     if data == "admin_set_upi":
         context.user_data["admin_action"] = "set_upi"
         current = BOT_SETTINGS.get("upi_id", "") or "Not set"
@@ -2942,11 +2993,9 @@ async def admin_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 return
             url, tag = global_fb_list[idx]
             await q.edit_message_text(
-                f"⚠️ *Delete {tag}?*\n\n"
-                f"`{url}`\n\n"
-                "Ye action undo nahi ho sakta. Pakka delete karna hai?",
+                f"⚠️ *Delete {tag}?*\n\n`{url}`\n\nPakka delete karna hai?",
                 parse_mode="Markdown",
-                reply_markup=admin_fb_delete_confirm_kb(idx, tag))
+                reply_markup=admin_fb_delete_confirm_kb(idx))
         except Exception:
             pass
         return
@@ -2985,11 +3034,10 @@ async def admin_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     if data.startswith("admin_fb_delete:"):
-        # Old flow fallback - redirect to confirm
         idx = data.split(":", 1)[1]
         await q.edit_message_text(
             "⚠️ Pakka delete karna hai?",
-            reply_markup=admin_fb_delete_confirm_kb(int(idx), f"FB{int(idx)+1}"))
+            reply_markup=admin_fb_delete_confirm_kb(int(idx)))
         return
 
     if data.startswith("admin_fb_info:"):
@@ -3044,7 +3092,7 @@ async def admin_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 # ============================================================
-# MENU CALLBACK (ERA SCREENS)
+# MENU CALLBACK
 # ============================================================
 async def menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query
@@ -3054,17 +3102,13 @@ async def menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await force_verify_callback(update, context)
         return
 
-    # Expired users ke liye buy/refer/menu allowed
+    # ======== Expired user ke liye Buy/Referral/Menu allowed (bina session/access check) ========
     if (q.data in ("buy_menu", "buy_upi", "refer_menu", "menu_back")
             or q.data.startswith("buy_plan:")
             or q.data.startswith("copy_link:")
             or q.data.startswith("share_link:")):
         uid = q.from_user.id
         touch_sms_monitor(uid)
-        sess = user_sessions.get(uid)
-        if not sess:
-            await q.edit_message_text("⚠️ Session expired. Send /start again.")
-            return
 
         if q.data == "buy_menu":
             await _safe_edit_callback_message(
@@ -3203,11 +3247,7 @@ async def menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     uid = q.from_user.id
     touch_sms_monitor(uid)
     data = q.data
-    sess = user_sessions.get(uid)
-
-    if not sess:
-        await q.edit_message_text("⚠️ Session expired. Send /start again.")
-        return
+    sess = await _ensure_session(uid)  # FIX: ensure_session instead of get
 
     # ---------------- PROFILE ----------------
     if data == "profile_menu":
@@ -3535,7 +3575,7 @@ def main():
     app.add_handler(CommandHandler("admin", admin_cmd))
     app.add_handler(CallbackQueryHandler(
         admin_callback,
-        pattern=r"^admin_(back|stats|channels|add_channel|add_firebase|manage_fb|broadcast|toggle_maintenance|toggle_captcha|remove_channel:\d+|fb_refresh:\d+|fb_delete:\d+|fb_info:\d+|fb_del_confirm:\d+|fb_del_yes:\d+|gift_access|gift_single|gift_all|users|user_stats|user_search|user_ban|user_unban|user_premium|user_revoke|broadcast_db|plans|plan_add|plan_edit:[a-z0-9]+|set_upi|set_qr|set_otp_group|panel_open)$"))
+        pattern=r"^admin_(back|stats|channels|add_channel|add_firebase|manage_fb|broadcast|toggle_maintenance|toggle_captcha|remove_channel:\d+|fb_refresh:\d+|fb_delete:\d+|fb_info:\d+|fb_del_confirm:\d+|fb_del_yes:\d+|gift_access|gift_single|gift_all|users|user_stats|user_search|user_ban|user_unban|user_premium|user_revoke|broadcast_db|plans|plan_add|plan_edit:[a-z0-9]+|plan_del_confirm:[a-z0-9]+|plan_del_yes:[a-z0-9]+|set_upi|set_qr|set_otp_group|panel_open)$"))
     app.add_handler(CallbackQueryHandler(
         payment_decision_callback,
         pattern=r"^pay_(approve|reject):.+$"))
