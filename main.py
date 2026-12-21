@@ -1,7 +1,7 @@
 
 #!/usr/bin/env python3
 """
-EXORA OTP BOT — FINAL (Single File, All Fixes Applied)
+EXORA OTP BOT — FINAL (Single File, All Bugs Fixed)
 """
 
 import os
@@ -517,6 +517,8 @@ _PHONE_PATTERNS = [
     re.compile(r'(?:\b91)([6-9][0-9]{9})\b'),
     re.compile(r'(?:^|\s|:)([6-9][0-9]{9})(?:\s|$|\.)'),
 ]
+_PHONE_RE = re.compile(r'(?:\+?91[-\s]?|0)?([6-9]\d{9})')
+
 
 # ============================================================
 # ACCESS HELPERS
@@ -571,7 +573,7 @@ async def get_user_remaining_text(uid: int) -> str:
 
 
 # ============================================================
-# FIREBASE HELPERS
+# FIREBASE HELPERS (FIXED ONLINE + DEEP PHONE EXTRACT)
 # ============================================================
 def normalize_fb_url(url: str) -> Optional[str]:
     try:
@@ -698,6 +700,36 @@ async def fb_get_json(session, url, *, timeout=FB_REQUEST_TIMEOUT,
     return None, "OTHER_ERROR", last_err or "retries exhausted"
 
 
+def _is_online(info) -> bool:
+    if not isinstance(info, dict):
+        return False
+    for k in ("status", "online", "isOnline", "is_online", "active", "isActive", "state", "connection"):
+        v = info.get(k)
+        if isinstance(v, bool):
+            return v
+        if isinstance(v, (int, float)):
+            return int(v) == 1
+        if isinstance(v, str):
+            s = v.strip().lower()
+            if s in ("true", "1", "online", "active", "on", "connected", "yes"):
+                return True
+            if s in ("false", "0", "offline", "inactive", "off", "disconnected", "no", "dead"):
+                return False
+    now = time.time()
+    for tk in ("lastSeen", "lastActive", "lastPing", "lastUpdate", "timestamp", "time", "lastOnline", "last_seen"):
+        v = info.get(tk)
+        if v is not None:
+            try:
+                n = float(str(v))
+                if n > 1e12:
+                    n /= 1000
+                if n > 1e9 and (now - n) < 900:
+                    return True
+            except Exception:
+                pass
+    return False
+
+
 def _get_device_name(info, cid):
     if not isinstance(info, dict):
         return cid
@@ -708,21 +740,37 @@ def _get_device_name(info, cid):
     return cid
 
 
-def _get_mob_no(info):
-    if not isinstance(info, dict):
+def _find_phone_deep(obj) -> str:
+    if obj is None:
         return ""
-    raw = (info.get("mobNo") or info.get("mob_no") or info.get("mobile")
-           or info.get("phoneNumber") or info.get("phone") or "")
-    if not raw:
-        return ""
-    digits = re.sub(r"\D", "", str(raw))
-    if len(digits) == 12 and digits.startswith("91"):
-        digits = digits[2:]
-    elif len(digits) == 11 and digits.startswith("0"):
-        digits = digits[1:]
-    if len(digits) == 10 and digits[0] in "6789":
-        return digits
+    if isinstance(obj, (int, float)):
+        s = str(int(obj))
+        m = _PHONE_RE.search(s)
+        return m.group(1) if m else ""
+    if isinstance(obj, str):
+        m = _PHONE_RE.search(obj)
+        return m.group(1) if m else ""
+    if isinstance(obj, dict):
+        for k in ("mobNo", "mob_no", "mobile", "mobileNo", "phone", "phoneNumber",
+                  "phone_number", "number", "simNo", "sim_number", "msisdn", "sender", "address"):
+            if k in obj:
+                p = _find_phone_deep(obj.get(k))
+                if p:
+                    return p
+        for v in obj.values():
+            p = _find_phone_deep(v)
+            if p:
+                return p
+    if isinstance(obj, (list, tuple)):
+        for v in obj:
+            p = _find_phone_deep(v)
+            if p:
+                return p
     return ""
+
+
+def _get_mob_no(info):
+    return _find_phone_deep(info)
 
 
 def _newest_messages(msgs, limit=FB_MESSAGES_LIMIT):
@@ -926,7 +974,7 @@ async def fetch_devices_from_one(fb_url: str, fb_tag: str,
         lookup_ids = [
             str(cid) for cid, info in clients.items()
             if isinstance(info, dict)
-            and (not only_online or info.get("status") is True)
+            and (not only_online or _is_online(info))
             and not _get_mob_no(info)
             and not isinstance(messages_node.get(cid), dict)
         ][:50]
@@ -944,7 +992,7 @@ async def fetch_devices_from_one(fb_url: str, fb_tag: str,
             try:
                 if not isinstance(info, dict):
                     continue
-                is_online = info.get("status") is True
+                is_online = _is_online(info)
                 if only_online and not is_online:
                     continue
                 if not only_online and is_online:
@@ -960,11 +1008,13 @@ async def fetch_devices_from_one(fb_url: str, fb_tag: str,
                         ext = extract_phone_from_messages(m_data)
                         if ext:
                             phone = ext
-                # FIX: phone na mile to bhi include karo (skip nahi)
+                # Skip entries without a valid real phone number (stops N/A & @FREEOTPPANNELS promo)
+                if not phone:
+                    continue
                 prefixed_id = f"{fb_tag}|{cid}"
                 result[prefixed_id] = {
                     "name": _get_device_name(info, cid),
-                    "phone": phone or "",
+                    "phone": phone,
                     "raw": info,
                     "online": is_online,
                     "fb_url": fb_url,
@@ -993,7 +1043,7 @@ async def fetch_counts_from_one(fb_url: str, fb_tag: str, prefetched=None) -> Tu
             try:
                 if not isinstance(info, dict):
                     continue
-                if info.get("status") is True:
+                if _is_online(info):
                     online += 1
                 else:
                     offline += 1
@@ -1062,7 +1112,7 @@ async def refresh_global_device_cache():
             devices_task, counts_task)
         global_device_cache = {
             "devices": devices or {},
-            "online_count": len(devices or {}),
+            "online_count": online_count,
             "raw_online_count": online_count,
             "offline_count": offline_count,
             "per_fb": per_fb or {},
@@ -1487,7 +1537,7 @@ def admin_plans_kb():
     return InlineKeyboardMarkup(rows)
 
 
-def admin_plan_delete_confirm_kb(key: str, label: str):
+def admin_plan_delete_confirm_kb(key: str):
     return InlineKeyboardMarkup([
         [
             styled_button("✅ ʏᴇꜱ, ᴅᴇʟᴇᴛᴇ", f"admin_plan_del_yes:{key}", "danger"),
@@ -1634,7 +1684,6 @@ async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
             except (ValueError, TypeError):
                 pass
 
-    # FIX: session bana do pehle, taaki expired par bhi Session expired na aaye
     await _ensure_session(uid)
 
     if not await _require_access(update, context):
@@ -1788,7 +1837,7 @@ async def force_verify_callback(update: Update, context: ContextTypes.DEFAULT_TY
 
 
 # ============================================================
-# GENERATE NUMBER (FIX: live refresh if cache empty)
+# GENERATE NUMBER (FIXED: live refresh + valid phone only)
 # ============================================================
 async def generate_number_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query
@@ -1809,7 +1858,6 @@ async def generate_number_callback(update: Update, context: ContextTypes.DEFAULT
     devices = dict(global_device_cache.get("devices") or {})
     sess["fb_list"] = list(global_fb_list)
 
-    # FIX: agar cache khali hai to live refresh karo
     if not devices:
         try:
             await refresh_global_device_cache()
@@ -2626,7 +2674,6 @@ async def admin_text_input(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 "Bot ko group me admin banao aur try karo.")
         return
 
-    # Plan Add Step 1: hours
     if action == "plan_add_hours":
         try:
             hours = int(text.strip())
@@ -2645,7 +2692,6 @@ async def admin_text_input(update: Update, context: ContextTypes.DEFAULT_TYPE):
             parse_mode="Markdown")
         return
 
-    # Plan Add Step 2: price
     if action == "plan_add_price":
         try:
             price = int(text.strip())
@@ -2656,11 +2702,12 @@ async def admin_text_input(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 "❌ Sirf number bhejein (e.g. `100`).", parse_mode="Markdown")
             return
         hours = context.user_data.pop("plan_add_hours", 0)
+        editing_key = context.user_data.pop("editing_plan_key", None)
         context.user_data.pop("admin_action", None)
         if not hours:
             await update.message.reply_text("❌ Kuch galat ho gaya. Dubara try karo.")
             return
-        key = f"{hours}h"
+        key = editing_key or f"{hours}h"
         label = f"{hours} Hours" if hours > 1 else "1 Hour"
         BOT_SETTINGS.setdefault("plans", {})[key] = {
             "hours": hours, "price": price, "label": label,
@@ -2844,19 +2891,19 @@ async def admin_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
                                   parse_mode="Markdown", reply_markup=admin_gift_kb())
         return
 
-    # ---------------- PRICING PLANS ----------------
     if data == "admin_plans":
         plans = BOT_SETTINGS.get("plans", DEFAULT_PLANS)
         lines = ["💰 *Pricing Plans*\n"]
         for key, p in plans.items():
             lines.append(f"• *{p['label']}* — ₹{p['price']} ({p['hours']}h)")
         await q.edit_message_text(
-            "\n".join(lines) + "\n\nTap a plan to edit:",
+            "\n".join(lines) + "\n\nTap a plan to edit or delete:",
             parse_mode="Markdown", reply_markup=admin_plans_kb())
         return
 
     if data == "admin_plan_add":
         context.user_data["admin_action"] = "plan_add_hours"
+        context.user_data.pop("editing_plan_key", None)
         await q.edit_message_text(
             "➕ *Add New Plan*\n\n"
             "Step 1: Kitne *Hours* ka plan hai?\n"
@@ -2871,6 +2918,7 @@ async def admin_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not plan:
             await q.answer("Invalid plan.", show_alert=True)
             return
+        context.user_data["editing_plan_key"] = key
         context.user_data["admin_action"] = "plan_add_hours"
         await q.edit_message_text(
             f"✏️ *Edit Plan: {key}*\n\n"
@@ -2890,7 +2938,7 @@ async def admin_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             f"⚠️ *Delete plan {plan['label']} (₹{plan['price']})?*\n\n"
             "Pakka delete karna hai?",
             parse_mode="Markdown",
-            reply_markup=admin_plan_delete_confirm_kb(key, plan['label']))
+            reply_markup=admin_plan_delete_confirm_kb(key))
         return
 
     if data.startswith("admin_plan_del_yes:"):
@@ -2904,7 +2952,6 @@ async def admin_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             parse_mode="Markdown", reply_markup=admin_plans_kb())
         return
 
-    # ---------------- SETTINGS ----------------
     if data == "admin_set_upi":
         context.user_data["admin_action"] = "set_upi"
         current = BOT_SETTINGS.get("upi_id", "") or "Not set"
@@ -3092,7 +3139,7 @@ async def admin_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 # ============================================================
-# MENU CALLBACK
+# MENU CALLBACK (EXACT REFER UI + EXPIRED FLOW FIX)
 # ============================================================
 async def menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query
@@ -3102,7 +3149,7 @@ async def menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await force_verify_callback(update, context)
         return
 
-    # ======== Expired user ke liye Buy/Referral/Menu allowed (bina session/access check) ========
+    # Expired users ke liye Buy/Referral/Menu allowed (NO session/access block)
     if (q.data in ("buy_menu", "buy_upi", "refer_menu", "menu_back")
             or q.data.startswith("buy_plan:")
             or q.data.startswith("copy_link:")
@@ -3185,18 +3232,19 @@ async def menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
         if q.data == "refer_menu":
             refer_link = f"https://t.me/{BOT_USERNAME}?start=ref_{uid}"
+            share_url = f"https://t.me/share/url?url={refer_link}&text=Join%20OTP%20Bot"
             await _safe_edit_callback_message(
                 q,
                 "👥 𝐑ᴇꜰᴇʀ & 𝐄ᴀʀɴ\n\n"
-                "🎁 𝐇ᴀʀ ꜱᴜᴄᴄᴇꜱꜱꜰᴜʟ ʀᴇꜰᴇʀʀᴀʟ ᴘᴇ +1 ʜᴏᴜʀ 𝐅𝐑𝐄𝐄 ᴀᴄᴄᴇꜱꜱ!\n\n"
-                f"🔗 𝐓ᴜᴍʜᴀʀᴀ 𝐑ᴇꜰᴇʀʀᴀʟ 𝐋ɪɴᴋ:\n{refer_link}\n\n"
+                "🎁 𝐇ᴀʀ ꜱᴜᴄᴄᴇꜱꜱꜰᴜʟ ʀᴇꜰᴇʀʀᴀʟ ᴘᴇ +1 hour 𝐅𝐑𝐄𝐄 ᴀᴄᴄᴇꜱꜱ!\n\n"
+                f"🔗 𝐓ᴜᴍʜᴀʀᴀ 𝐑ᴇғᴇʀʀᴀʟ 𝐋ɪɴᴋ:\n{refer_link}\n\n"
                 "📌 𝐀ᴄᴄᴇꜱꜱ ᴛᴀʙ ᴍɪʟᴇɢᴀ ᴊᴀʙ ᴅᴜꜱʀᴀ ʙᴀɴᴅᴀ\n"
                 " ᴄʜᴀɴɴᴇʟꜱ ᴊᴏɪɴ ᴋᴀʀᴋᴇ ʙᴏᴛ ꜱᴛᴀʀᴛ ᴋᴀʀᴇ.",
                 parse_mode="Markdown",
                 reply_markup=InlineKeyboardMarkup([
                     [
                         styled_button("📋 ᴄᴏᴘʏ ᴍʏ ʟɪɴᴋ", f"copy_link:{refer_link}", "primary"),
-                        styled_button("⬆️ ꜱʜᴀʀᴇ", f"share_link:{refer_link}", "success"),
+                        InlineKeyboardButton("⬆️ ꜱʜᴀʀᴇ", url=share_url),
                     ],
                     [styled_button("« ᴍᴇɴᴜ", "menu_back", "danger")],
                 ]))
@@ -3206,7 +3254,10 @@ async def menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             link = q.data.split(":", 1)[1]
             await q.answer("✅ Link copied!", show_alert=False)
             try:
-                await q.bot.send_message(chat_id=uid, text=link)
+                await q.bot.send_message(
+                    chat_id=uid,
+                    text=f"🔗 Your Referral Link:\n<code>{link}</code>",
+                    parse_mode="HTML")
             except Exception:
                 pass
             return
@@ -3247,9 +3298,8 @@ async def menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     uid = q.from_user.id
     touch_sms_monitor(uid)
     data = q.data
-    sess = await _ensure_session(uid)  # FIX: ensure_session instead of get
+    sess = await _ensure_session(uid)
 
-    # ---------------- PROFILE ----------------
     if data == "profile_menu":
         u = await db_get_user(uid)
         remaining = await get_user_remaining_text(uid)
