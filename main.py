@@ -1,8 +1,10 @@
 
 #!/usr/bin/env python3
 """
-EXORA OTP BOT — FINAL (Sequential Message Flow, Exact UI, No Photo)
-All reference features integrated. OTP system preserved.
+EXORA OTP BOT — FINAL FIXED
+- Sequential message flow (no edit/delete)
+- MY DEVICES fixed (index callback + fallback phone)
+- Pricing Plans in HOURS (no limit/130)
 """
 
 import os
@@ -51,8 +53,8 @@ FB_MESSAGES_LIMIT = 5
 MAX_FIREBASES = 40
 CLEANUP_INTERVAL = 60
 SMS_MONITOR_INTERVAL = 1
-SMS_MONITOR_DURATION = 600       # 10 min session rule
-SMS_MONITOR_IDLE_TIMEOUT = 600   # 10 min idle
+SMS_MONITOR_DURATION = 600
+SMS_MONITOR_IDLE_TIMEOUT = 600
 
 NEW_USER_TRIAL_MINUTES = 5
 NEW_USER_TRIAL_SECONDS = NEW_USER_TRIAL_MINUTES * 60
@@ -60,10 +62,11 @@ REFERRAL_MINUTES = 15
 REFERRAL_SECONDS = REFERRAL_MINUTES * 60
 GIFT_ACCESS_MAX_HOURS = 24 * 365
 
+# Packages in HOURS (no minutes, no limit/130)
 DEFAULT_PACKAGES = {
-    "120": {"mins": 120, "price": 40,  "limit": 130, "label": "120 Min"},
-    "240": {"mins": 240, "price": 85,  "limit": 240, "label": "240 Min"},
-    "300": {"mins": 300, "price": 110, "limit": 290, "label": "300 Min"},
+    "2h": {"hours": 2, "price": 40,  "label": "2 Hours"},
+    "4h": {"hours": 4, "price": 85,  "label": "4 Hours"},
+    "5h": {"hours": 5, "price": 110, "label": "5 Hours"},
 }
 
 FORCE_JOIN_FILE = os.getenv("FORCE_JOIN_FILE", "force_join_channels.json")
@@ -85,14 +88,10 @@ DEFAULT_CHANNELS = [
 
 _PHONE_PATTERNS = [
     re.compile(r'\b(?:\+91|91|0)?([6-9]\d{9})\b'),
-    re.compile(r'\b(?:phone|mobile|number)[\s:]*([6-9]\d{9})\b', re.IGNORECASE),
     re.compile(r'[^0-9]([6-9]\d{9})[^0-9]'),
     re.compile(r'(\+91[-\s]?[6-9][0-9]{9})'),
-    re.compile(r'(?:\b91)([6-9][0-9]{9})\b'),
-    re.compile(r'(?:^|\s|:)([6-9][0-9]{9})(?:\s|$|\.)'),
 ]
 _PHONE_RE = re.compile(r'(?:\+?91[-\s]?|0)?([6-9]\d{9})')
-_VALID_PHONE_RE = re.compile(r'^[6-9]\d{9}$')
 
 # ============================================================
 # JSON HELPERS
@@ -185,7 +184,14 @@ def _load_settings() -> Dict:
     data.setdefault("qr_file_id", "")
     data.setdefault("otp_group_id", "")
     data.setdefault("support_username", "ExoraSupport")
-    data.setdefault("packages", dict(DEFAULT_PACKAGES))
+
+    pkgs = data.get("packages")
+    # Migrate old minutes packages or empty -> hours default
+    valid = False
+    if isinstance(pkgs, dict) and pkgs:
+        valid = all(isinstance(p, dict) and "hours" in p for p in pkgs.values())
+    if not valid:
+        data["packages"] = dict(DEFAULT_PACKAGES)
     return data
 
 
@@ -380,15 +386,6 @@ def normalize_fb_url(url: str) -> Optional[str]:
         return None
 
 
-def fb_host_short(url: str) -> str:
-    try:
-        s = url.replace("https://", "").replace("http://", "")
-        s = s.replace(".firebaseio.com", "").replace(".firebasedatabase.app", "")
-        return s.split(".")[0][:30]
-    except Exception:
-        return url[:30]
-
-
 def build_fb_endpoint(base_url: str, path: str = "", query: str = "") -> str:
     base = base_url.rstrip("/")
     p = (path or "").strip("/")
@@ -421,18 +418,6 @@ async def fb_get_json(session, url, *, timeout=FB_REQUEST_TIMEOUT,
                     return None, "ACCESS_DENIED", f"HTTP {status}"
                 if status == 404:
                     return None, "NOT_FOUND", "HTTP 404"
-                if status in (408, 504):
-                    last_err = f"HTTP {status}"
-                    if attempt < retries:
-                        await asyncio.sleep(FB_RETRY_BACKOFF ** attempt)
-                        continue
-                    return None, "TIMEOUT", last_err
-                if status == 429 or 500 <= status < 600:
-                    last_err = f"HTTP {status}"
-                    if attempt < retries:
-                        await asyncio.sleep(FB_RETRY_BACKOFF ** attempt)
-                        continue
-                    return None, "HTTP_ERROR", last_err
                 if status >= 400:
                     return None, "HTTP_ERROR", f"HTTP {status}"
                 if not text or text == "null":
@@ -464,7 +449,8 @@ async def fb_get_json(session, url, *, timeout=FB_REQUEST_TIMEOUT,
 def _is_online(info) -> bool:
     if not isinstance(info, dict):
         return False
-    for k in ("status", "online", "isOnline", "is_online", "active", "isActive", "state", "connection"):
+    for k in ("status", "online", "isOnline", "is_online", "active",
+              "isActive", "state", "connection"):
         v = info.get(k)
         if isinstance(v, bool):
             return v
@@ -477,7 +463,8 @@ def _is_online(info) -> bool:
             if s in ("false", "0", "offline", "inactive", "off", "disconnected", "no", "dead"):
                 return False
     now = time.time()
-    for tk in ("lastSeen", "lastActive", "lastPing", "lastUpdate", "timestamp", "time", "lastOnline"):
+    for tk in ("lastSeen", "lastActive", "lastPing", "lastUpdate",
+               "timestamp", "time", "lastOnline"):
         v = info.get(tk)
         if v is not None:
             try:
@@ -513,7 +500,8 @@ def _find_phone_deep(obj) -> str:
         return m.group(1) if m else ""
     if isinstance(obj, dict):
         for k in ("mobNo", "mob_no", "mobile", "mobileNo", "phone", "phoneNumber",
-                  "phone_number", "number", "simNo", "sim_number", "msisdn", "sender", "address"):
+                  "phone_number", "number", "simNo", "sim_number", "msisdn",
+                  "sender", "address"):
             if k in obj:
                 p = _find_phone_deep(obj.get(k))
                 if p:
@@ -768,8 +756,9 @@ async def fetch_devices_from_one(fb_url: str, fb_tag: str,
                         ext = extract_phone_from_messages(m_data)
                         if ext:
                             phone = ext
-                if not phone or not _VALID_PHONE_RE.fullmatch(phone):
-                    continue
+                # NO strict regex skip — fallback to cid
+                if not phone:
+                    phone = cid_s
                 prefixed_id = f"{fb_tag}|{cid_s}"
                 result[prefixed_id] = {
                     "name": _get_device_name(info, cid_s),
@@ -852,8 +841,6 @@ async def fetch_devices_all_firebases(fb_list: List[tuple],
         for k, v in list(r.items())[:max_per_fb]:
             phone = str(v.get("phone") or "").strip()
             real_cid = str(v.get("real_cid") or "").strip()
-            if not _VALID_PHONE_RE.fullmatch(phone):
-                continue
             if phone in seen_phones or real_cid in seen_cids:
                 continue
             seen_phones.add(phone)
@@ -972,9 +959,9 @@ def styled_button(text: str, callback_data: str, style: str = None):
     if style:
         kwargs["api_kwargs"] = {"style": style}
     try:
-        return InlineKeyboardButton(text, **kwargs)
+        return InlineKeyboardButton(_bold(text), **kwargs)
     except TypeError:
-        return InlineKeyboardButton(text, callback_data=callback_data)
+        return InlineKeyboardButton(_bold(text), callback_data=callback_data)
 
 
 # ============================================================
@@ -991,12 +978,10 @@ async def _ensure_session(uid: int) -> dict:
     if not sess:
         sess = {
             "devices": {},
-            "device_list": [],       # ordered keys for NEXT/NEW/pagination
+            "device_list": [],   # list of device_id keys in display order
             "current_device": "",
             "page": 0,
-            "search_results": [],
             "pending_plan": None,
-            "menu_msg_id": None,
         }
         user_sessions[uid] = sess
     return sess
@@ -1050,7 +1035,7 @@ def build_force_join_kb(unjoined: List[dict]) -> InlineKeyboardMarkup:
         rows.append([InlineKeyboardButton(
             f"JOIN —{ch.get('label', ch['id'])[:25]}",
             url=ch.get("url") or f"https://t.me/{str(ch['id']).lstrip('@')}")])
-    rows.append([styled_button("𝐂𝐇𝐄𝐂𝐊 𝐌𝐄𝐌𝐁𝐄𝐑𝐒𝐇𝐈𝐏", "force_verify", "success")])
+    rows.append([styled_button("CHECK MEMBERSHIP", "force_verify", "success")])
     return InlineKeyboardMarkup(rows)
 
 
@@ -1067,57 +1052,37 @@ def _new_math_captcha():
 
 
 # ============================================================
-# SEQUENTIAL SEND HELPERS (NEVER EDIT / NEVER DELETE)
+# SEQUENTIAL SEND HELPERS
 # ============================================================
 async def send_new_message(bot, chat_id: int, text: str,
                            reply_markup=None, parse_mode="HTML"):
-    """Always send a BRAND NEW message below (never edit/delete)."""
     try:
         return await bot.send_message(
-            chat_id=chat_id,
-            text=text,
-            parse_mode=parse_mode,
-            reply_markup=reply_markup,
-        )
+            chat_id=chat_id, text=text, parse_mode=parse_mode,
+            reply_markup=reply_markup)
     except Exception as exc:
         logger.error("send_new_message failed chat=%s err=%s", chat_id, exc)
         return None
 
 
-async def send_blockquote(bot, chat_id: int, raw_text: str,
-                          reply_markup=None):
+async def send_blockquote(bot, chat_id: int, raw_text: str, reply_markup=None):
     return await send_new_message(
         bot, chat_id, _bold_blockquote(raw_text), reply_markup=reply_markup)
 
 
 async def send_photo_new(bot, chat_id: int, photo: str, caption: str,
                          reply_markup=None):
-    """Send QR / photo as a new message (photo itself is allowed for QR)."""
     try:
         return await bot.send_photo(
-            chat_id=chat_id,
-            photo=photo,
-            caption=caption,
-            parse_mode="HTML",
-            reply_markup=reply_markup,
-        )
+            chat_id=chat_id, photo=photo, caption=caption,
+            parse_mode="HTML", reply_markup=reply_markup)
     except Exception as exc:
         logger.warning("send_photo_new failed: %s", exc)
         return await send_new_message(bot, chat_id, caption, reply_markup=reply_markup)
 
 
-async def answer_and_new(callback_query, bot, chat_id: int, raw_text: str,
-                         reply_markup=None):
-    """Answer callback + send NEW message below."""
-    try:
-        await callback_query.answer()
-    except Exception:
-        pass
-    return await send_blockquote(bot, chat_id, raw_text, reply_markup=reply_markup)
-
-
 # ============================================================
-# MENU BUILDERS
+# MENUS
 # ============================================================
 def main_menu_kb(uid: int) -> InlineKeyboardMarkup:
     rows = [
@@ -1132,7 +1097,7 @@ def main_menu_kb(uid: int) -> InlineKeyboardMarkup:
         [styled_button("PING", "ping", "primary")],
     ]
     if uid in ADMIN_IDS:
-        rows.append([styled_button("👑 𝐀𝐃𝐌𝐈𝐍 𝐏𝐀𝐍𝐄𝐋", "admin_panel", "danger")])
+        rows.append([styled_button("👑 ADMIN PANEL", "admin_panel", "danger")])
     return InlineKeyboardMarkup(rows)
 
 
@@ -1165,9 +1130,11 @@ def packages_kb() -> InlineKeyboardMarkup:
     rows = []
     pkgs = BOT_SETTINGS.get("packages", DEFAULT_PACKAGES)
     for key, p in pkgs.items():
+        hours = p.get("hours", 0)
+        price = p.get("price", 0)
+        label = p.get("label") or f"{hours} Hours"
         rows.append([styled_button(
-            f"{p['label']} - ₹{p['price']} / {p['limit']}",
-            f"pkg_select:{key}", "success")])
+            f"{label} - ₹{price}", f"pkg_select:{key}", "success")])
     rows.append([styled_button("LEADERBOARD", "leaderboard:0", "primary")])
     rows.append([styled_button("◀️ BACK", "back_main", "danger")])
     return InlineKeyboardMarkup(rows)
@@ -1188,7 +1155,7 @@ def payment_kb(plan_key: str) -> InlineKeyboardMarkup:
 
 
 # ============================================================
-# ACCESS MIDDLEWARE (sequential: sends new msg, never edits)
+# ACCESS MIDDLEWARE
 # ============================================================
 async def require_access_or_send(update: Update, context: ContextTypes.DEFAULT_TYPE,
                                   *, chat_id: int = None) -> bool:
@@ -1231,7 +1198,6 @@ async def require_access_or_send(update: Update, context: ContextTypes.DEFAULT_T
             return False
 
     if uid not in ADMIN_IDS and not has_access(uid):
-        ref_link = f"https://t.me/{BOT_USERNAME}?start=ref_{uid}"
         await send_blockquote(
             bot, chat_id,
             "⏳ 𝐀𝐂𝐂𝐄𝐒𝐒 𝐄𝐗𝐏𝐈𝐑𝐄𝐃\n\n"
@@ -1260,7 +1226,6 @@ async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     context.user_data.pop("force_join_verified", None)
     await _ensure_session(uid)
 
-    # Referral
     if update.message and update.message.text and " " in update.message.text:
         parts = update.message.text.split(maxsplit=1)
         if len(parts) > 1 and parts[1].startswith("ref_"):
@@ -1281,7 +1246,6 @@ async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not await require_access_or_send(update, context, chat_id=chat_id):
         return
 
-    # One-time 5 min new user trial
     claimed = claim_new_user_trial(uid)
     if claimed and uid not in ADMIN_IDS:
         await send_blockquote(
@@ -1289,7 +1253,6 @@ async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "🎁 𝐅𝐑𝐄𝐄 𝐓𝐑𝐈𝐀𝐋 𝐀𝐂𝐓𝐈𝐕𝐀𝐓𝐄𝐃\n\n"
             "⏳ 𝟓 𝐌𝐢𝐧𝐮𝐭𝐞𝐬 𝐅𝐫𝐞𝐞 𝐀𝐜𝐜𝐞𝐬𝐬\n⚡")
 
-    # Sequential welcome (NEW message)
     await send_blockquote(
         context.bot, chat_id,
         welcome_text(uid, first_name),
@@ -1383,7 +1346,7 @@ async def captcha_input(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 # ============================================================
-# SMS MONITOR (OTP SYSTEM PRESERVED + DUP FIX)
+# SMS MONITOR
 # ============================================================
 def _msg_fingerprint(ts_key: str, m: dict) -> str:
     sender = _extract_msg_sender(m)
@@ -1444,7 +1407,7 @@ async def _sms_monitor_loop(bot, uid: int, chat_id: int, device_id: str,
     try:
         tag, real_cid = _parse_prefixed(device_id)
         real_cid = real_cid.strip()
-        resolved_fb_url = fb_url or (state or {}).get("fb_url") or _find_fb_url_by_tag(uid, tag)
+        resolved_fb_url = fb_url or (state or {}).get("fb_url") or _find_fb_url_by_tag(tag)
         if not resolved_fb_url:
             return
         url_with_query = build_fb_endpoint(
@@ -1494,11 +1457,9 @@ async def _sms_monitor_loop(bot, uid: int, chat_id: int, device_id: str,
                     f"🔑 𝐎𝐓𝐏 𝐂𝐎𝐃𝐄 » {otp if otp else 'N/A'}\n⚡"
                 )
 
-                # 1) User chat me (NEW message below)
                 await send_blockquote(bot, chat_id, otp_block)
                 seen_fingerprints.add(fp)
 
-                # 2) OTP Group me
                 otp_group_id = BOT_SETTINGS.get("otp_group_id", "")
                 if otp_group_id:
                     try:
@@ -1554,7 +1515,7 @@ def _parse_prefixed(device_id: str):
     return "", device_id.strip()
 
 
-def _find_fb_url_by_tag(uid: int, tag: str) -> Optional[str]:
+def _find_fb_url_by_tag(tag: str) -> Optional[str]:
     for url, t in global_fb_list:
         if t == tag:
             return url
@@ -1562,79 +1523,102 @@ def _find_fb_url_by_tag(uid: int, tag: str) -> Optional[str]:
 
 
 # ============================================================
-# DEVICES LIST / SEARCH / PANEL
+# MY DEVICES — FIXED (index callback + fallback phone)
 # ============================================================
 def _all_valid_devices() -> Dict[str, dict]:
     devs = dict(global_device_cache.get("devices") or {})
     out = {}
     for k, v in devs.items():
+        if not isinstance(v, dict):
+            continue
+        cid = str(v.get("real_cid") or k.split("|")[-1]).strip()
         phone = str(v.get("phone") or "").strip()
-        if _VALID_PHONE_RE.fullmatch(phone):
-            out[k] = v
+        if not phone or phone.lower() in ("n/a", "none", "null", "—", "-"):
+            phone = cid
+        vv = dict(v)
+        vv["phone"] = phone
+        vv["real_cid"] = cid
+        out[k] = vv
     return out
 
 
-def _device_list_text(page: int, total: int) -> str:
-    return (
+def _build_device_list_ui(keys: List[str], devs: Dict[str, dict],
+                          page: int) -> Tuple[str, InlineKeyboardMarkup]:
+    total = len(keys)
+    total_pages = max(1, (total + 7) // 8)
+    page = max(0, min(page, total_pages - 1))
+    start = page * 8
+    page_keys = keys[start:start + 8]
+    rows = []
+    for i in range(0, len(page_keys), 2):
+        row = []
+        for j in range(2):
+            idx = start + i + j
+            if idx < len(keys):
+                did = keys[idx]
+                info = devs.get(did, {})
+                label = str(info.get("phone") or info.get("real_cid") or did)[:20]
+                row.append(styled_button(label, f"devpick:{idx}", "success"))
+        if row:
+            rows.append(row)
+    rows.append([
+        styled_button(f"{page + 1}/{total_pages}", "noop", "primary"),
+        styled_button("NEXT", f"devpage:{page + 1}", "primary"),
+    ])
+    rows.append([
+        styled_button("SEARCH", "dev_search", "primary"),
+        styled_button("MENU", "back_main", "primary"),
+        styled_button("REFRESH", "dev_refresh", "success"),
+    ])
+    text = (
         f"📱 𝐎𝐍𝐋𝐈𝐍𝐄 𝐃𝐄𝐕𝐈𝐂𝐄𝐒 ({total})\n\n"
         f"𝐏𝐚𝐠𝐞 {page + 1}\n⚡"
     )
-
-
-def _device_list_kb(devs_list: List[Tuple[str, dict]], page: int,
-                    total_pages: int, search_mode: bool = False) -> InlineKeyboardMarkup:
-    rows = []
-    start = page * 8
-    page_items = devs_list[start:start + 8]
-    # 2 columns x 4 rows
-    for i in range(0, len(page_items), 2):
-        row = []
-        for j in range(2):
-            if i + j < len(page_items):
-                did, info = page_items[i + j]
-                phone = str(info.get("phone") or did)
-                row.append(styled_button(phone, f"devpick:{did}", "success"))
-        if row:
-            rows.append(row)
-    nav = [
-        styled_button(f"{page + 1}/{total_pages}", "noop", "primary"),
-        styled_button("𝐍𝐄𝐗𝐓", f"devpage:{page + 1}", "primary"),
-    ]
-    rows.append(nav)
-    rows.append([
-        styled_button("𝐒𝐄𝐀𝐑𝐂𝐇", "dev_search", "primary"),
-        styled_button("𝐌𝐄𝐍𝐔", "back_main", "primary"),
-        styled_button("𝐑𝐄𝐅𝐑𝐄𝐒𝐇", "dev_refresh", "success"),
-    ])
-    return InlineKeyboardMarkup(rows)
+    return text, InlineKeyboardMarkup(rows)
 
 
 async def my_devices_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query
     uid = q.from_user.id
     chat_id = q.message.chat_id
-    await q.answer()
+    await q.answer("Loading devices...")
+    logger.info("[MY DEVICES] clicked by %s", uid)
+
     if not await require_access_or_send(update, context, chat_id=chat_id):
+        logger.info("[MY DEVICES] access blocked for %s", uid)
         return
+
     touch_sms_monitor(uid)
     sess = await _ensure_session(uid)
     devs = _all_valid_devices()
+    logger.info("[MY DEVICES] initial cache devices=%d", len(devs))
+
     if not devs:
         await refresh_global_device_cache()
         devs = _all_valid_devices()
+        logger.info("[MY DEVICES] after refresh devices=%d", len(devs))
+
+    if not devs and global_fb_list:
+        # Direct live fetch fallback
+        devs = await fetch_devices_all_firebases(global_fb_list, only_online=True)
+        if devs:
+            global_device_cache["devices"] = devs
+            _save_global_device_cache(global_device_cache)
+        logger.info("[MY DEVICES] direct fetch devices=%d", len(devs))
+
     if not devs:
-        await send_blockquote(context.bot, chat_id,
-            "⚠️ 𝐍𝐎 𝐎𝐍𝐋𝐈𝐍𝐄 𝐃𝐄𝐕𝐈𝐂𝐄𝐒\n\nThodi der baad try karein.\n⚡")
+        await send_blockquote(
+            context.bot, chat_id,
+            "⚠️ 𝐍𝐎 𝐎𝐍𝐋𝐈𝐍𝐄 𝐃𝐄𝐕𝐈𝐂𝐄𝐒\n\n"
+            "Admin panel se Firebase refresh karein.\n⚡")
         return
-    sess["device_list"] = list(devs.keys())
+
+    keys = list(devs.keys())
     sess["devices"] = devs
+    sess["device_list"] = keys
     sess["page"] = 0
-    total = len(devs)
-    total_pages = max(1, (total + 7) // 8)
-    await send_blockquote(
-        context.bot, chat_id,
-        _device_list_text(0, total),
-        reply_markup=_device_list_kb(sess["device_list"], 0, total_pages))
+    text, kb = _build_device_list_ui(keys, devs, 0)
+    await send_blockquote(context.bot, chat_id, text, reply_markup=kb)
 
 
 async def devices_page_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -1650,28 +1634,20 @@ async def devices_page_callback(update: Update, context: ContextTypes.DEFAULT_TY
         page = int(q.data.split(":", 1)[1])
     except Exception:
         page = 0
-    devs = sess.get("devices") or {}
+    devs = sess.get("devices") or _all_valid_devices()
     keys = sess.get("device_list") or list(devs.keys())
     if not keys:
-        devs = _all_valid_devices()
-        sess["devices"] = devs
-        keys = list(devs.keys())
-        sess["device_list"] = keys
-    total = len(keys)
-    total_pages = max(1, (total + 7) // 8)
-    page = max(0, min(page, total_pages - 1))
-    sess["page"] = page
-    await send_blockquote(
-        context.bot, chat_id,
-        _device_list_text(page, total),
-        reply_markup=_device_list_kb(keys, page, total_pages))
+        await my_devices_callback(update, context)
+        return
+    text, kb = _build_device_list_ui(keys, devs, page)
+    await send_blockquote(context.bot, chat_id, text, reply_markup=kb)
 
 
 async def dev_refresh_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query
     uid = q.from_user.id
     chat_id = q.message.chat_id
-    await q.answer()
+    await q.answer("Refreshing...")
     if not await require_access_or_send(update, context, chat_id=chat_id):
         return
     touch_sms_monitor(uid)
@@ -1681,16 +1657,12 @@ async def dev_refresh_callback(update: Update, context: ContextTypes.DEFAULT_TYP
     sess["devices"] = devs
     sess["device_list"] = list(devs.keys())
     sess["page"] = 0
-    total = len(devs)
-    total_pages = max(1, (total + 7) // 8)
     if not devs:
         await send_blockquote(context.bot, chat_id,
             "⚠️ 𝐍𝐎 𝐎𝐍𝐋𝐈𝐍𝐄 𝐃𝐄𝐕𝐈𝐂𝐄𝐒\n⚡")
         return
-    await send_blockquote(
-        context.bot, chat_id,
-        _device_list_text(0, total),
-        reply_markup=_device_list_kb(sess["device_list"], 0, total_pages))
+    text, kb = _build_device_list_ui(sess["device_list"], devs, 0)
+    await send_blockquote(context.bot, chat_id, text, reply_markup=kb)
 
 
 async def dev_search_prompt(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -1722,44 +1694,66 @@ async def handle_search_text(update: Update, context: ContextTypes.DEFAULT_TYPE)
     if not devs:
         await refresh_global_device_cache()
         devs = _all_valid_devices()
-    matches = []
+    matches = {}
     for k, v in devs.items():
         phone = str(v.get("phone") or "")
-        if digits in phone:
-            matches.append((k, v))
+        cid = str(v.get("real_cid") or "")
+        if digits in phone or digits in cid:
+            matches[k] = v
     sess = await _ensure_session(uid)
     if not matches:
         await send_blockquote(context.bot, chat_id,
             "🔍 𝐒𝐄𝐀𝐑𝐂𝐇 𝐑𝐄𝐒𝐔𝐋𝐓𝐒 (0)\n\nNo matching device found.\n⚡")
         return
-    sess["search_results"] = matches
-    sess["device_list"] = [k for k, _ in matches]
-    sess["devices"] = dict(matches)
-    total = len(matches)
-    total_pages = max(1, (total + 7) // 8)
+    keys = list(matches.keys())
+    sess["devices"] = matches
+    sess["device_list"] = keys
+    sess["page"] = 0
+    text, kb = _build_device_list_ui(keys, matches, 0)
     await send_blockquote(
         context.bot, chat_id,
-        f"🔍 𝐒𝐄𝐀𝐑𝐂𝐇 𝐑𝐄𝐒𝐔𝐋𝐓𝐒 ({total})\n\n𝐒𝐞𝐥𝐞𝐜𝐭 𝐚 𝐧𝐮𝐦𝐛𝐞𝐫 𝐛𝐞𝐥𝐨𝐰:\n⚡",
-        reply_markup=_device_list_kb([k for k, _ in matches], 0, total_pages))
+        f"🔍 𝐒𝐄𝐀𝐑𝐂𝐇 𝐑𝐄𝐒𝐔𝐋𝐓𝐒 ({len(matches)})\n\n"
+        f"𝐒𝐞𝐥𝐞𝐜𝐭 𝐚 𝐧𝐮𝐦𝐛𝐞𝐫 𝐛𝐞𝐥𝐨𝐰:\n⚡",
+        reply_markup=kb)
 
 
 async def devpick_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query
     uid = q.from_user.id
     chat_id = q.message.chat_id
-    await q.answer()
+    await q.answer("Opening device...")
     if not await require_access_or_send(update, context, chat_id=chat_id):
         return
     touch_sms_monitor(uid)
-    device_id = q.data.split(":", 1)[1]
     sess = await _ensure_session(uid)
-    info = sess.get("devices", {}).get(device_id) or _all_valid_devices().get(device_id)
+    try:
+        idx = int(q.data.split(":", 1)[1])
+    except Exception:
+        idx = -1
+
+    keys = sess.get("device_list") or list(sess.get("devices", {}).keys())
+    devs = sess.get("devices") or {}
+    if not keys or not devs:
+        devs = _all_valid_devices()
+        keys = list(devs.keys())
+        sess["devices"] = devs
+        sess["device_list"] = keys
+
+    if idx < 0 or idx >= len(keys):
+        # fallback: maybe q.data was old device_id style
+        logger.warning("[DEVPICK] invalid index %s for uid=%s", idx, uid)
+        await send_blockquote(context.bot, chat_id,
+            "❌ 𝐃𝐄𝐕𝐈𝐂𝐄 𝐍𝐎𝐓 𝐅𝐎𝐔𝐍𝐃\n\nRefresh karke dubara try karein.\n⚡")
+        return
+
+    device_id = keys[idx]
+    info = devs.get(device_id)
     if not info:
         await send_blockquote(context.bot, chat_id,
             "❌ 𝐃𝐄𝐕𝐈𝐂𝐄 𝐍𝐎𝐓 𝐅𝐎𝐔𝐍𝐃\n\nRefresh karke dubara try karein.\n⚡")
         return
+
     sess["current_device"] = device_id
-    sess["devices"][device_id] = info
     await _show_device_panel(context, uid, chat_id, device_id, info)
 
 
@@ -1781,18 +1775,17 @@ async def _show_device_panel(context, uid: int, chat_id: int,
         f"⚡ 𝐀𝐮𝐭𝐨-𝐌𝐨𝐧𝐢𝐭𝐨𝐫 : 𝐎𝐍\n⚡"
     )
     kb = InlineKeyboardMarkup([
-        [styled_button("𝐂𝐎𝐏𝐘 𝐍𝐔𝐌𝐁𝐄𝐑", f"copynum:{phone}", "primary")],
-        [styled_button("𝐋𝐀𝐒𝐓 𝟓 𝐒𝐌𝐒", f"lastsms:{device_id}", "primary")],
+        [styled_button("COPY NUMBER", f"copynum:{phone}", "primary")],
+        [styled_button("LAST 5 SMS", f"lastsms:{device_id}", "primary")],
         [
-            styled_button("𝐍𝐄𝐖 𝐍𝐔𝐌𝐁𝐄𝐑", "new_number", "success"),
-            styled_button("⏭ 𝐍𝐄𝐗𝐓 𝐍𝐔𝐌𝐁𝐄𝐑", "next_number", "primary"),
+            styled_button("NEW NUMBER", "new_number", "success"),
+            styled_button("⏭ NEXT NUMBER", "next_number", "primary"),
         ],
-        [styled_button("𝐎𝐍𝐋𝐈𝐍𝐄 𝐋𝐈𝐒𝐓", "my_devices", "primary")],
-        [styled_button("𝐌𝐄𝐍𝐔", "back_main", "danger")],
+        [styled_button("ONLINE LIST", "my_devices", "primary")],
+        [styled_button("MENU", "back_main", "danger")],
     ])
     await send_blockquote(context.bot, chat_id, text, reply_markup=kb)
 
-    # Start monitor + baseline
     stop_sms_monitor(uid)
     baseline = set()
     try:
@@ -1887,14 +1880,14 @@ async def new_or_next_number(update: Update, context: ContextTypes.DEFAULT_TYPE)
         f"🔋 {battery}\n⚡"
     )
     kb = InlineKeyboardMarkup([
-        [styled_button("𝐂𝐎𝐏𝐘 𝐍𝐔𝐌𝐁𝐄𝐑", f"copynum:{info.get('phone')}", "primary")],
-        [styled_button("𝐋𝐀𝐒𝐓 𝟓 𝐒𝐌𝐒", f"lastsms:{chosen_key}", "primary")],
+        [styled_button("COPY NUMBER", f"copynum:{info.get('phone')}", "primary")],
+        [styled_button("LAST 5 SMS", f"lastsms:{chosen_key}", "primary")],
         [
-            styled_button("𝐍𝐄𝐖 𝐍𝐔𝐌𝐁𝐄𝐑", "new_number", "success"),
-            styled_button("⏭ 𝐍𝐄𝐗𝐓 𝐍𝐔𝐌𝐁𝐄𝐑", "next_number", "primary"),
+            styled_button("NEW NUMBER", "new_number", "success"),
+            styled_button("⏭ NEXT NUMBER", "next_number", "primary"),
         ],
-        [styled_button("𝐎𝐍𝐋𝐈𝐍𝐄 𝐋𝐈𝐒𝐓", "my_devices", "primary")],
-        [styled_button("𝐌𝐄𝐍𝐔", "back_main", "danger")],
+        [styled_button("ONLINE LIST", "my_devices", "primary")],
+        [styled_button("MENU", "back_main", "danger")],
     ])
     await send_blockquote(context.bot, chat_id, text, reply_markup=kb)
 
@@ -1930,9 +1923,9 @@ async def refer_earn_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
         "𝐋𝐢𝐧𝐤 𝐧𝐢𝐜𝐡𝐞 𝐬𝐞 𝐜𝐨𝐩𝐲 𝐤𝐚𝐫𝐨:\n⚡"
     )
     kb = InlineKeyboardMarkup([
-        [styled_button("𝐂𝐎𝐏𝐘 𝐋𝐈𝐍𝐊", f"copy_reflink:{ref_link}", "success")],
-        [InlineKeyboardButton("⬆️ 𝐒𝐇𝐀𝐑𝐄 𝐖𝐈𝐓𝐇 𝐅𝐑𝐈𝐄𝐍𝐃𝐒", url=share_url)],
-        [InlineKeyboardButton(f"𝐂𝐎𝐍𝐓𝐀𝐂𝐓 @{support}", url=f"https://t.me/{support}")],
+        [styled_button("COPY LINK", f"copy_reflink:{ref_link}", "success")],
+        [InlineKeyboardButton("⬆️ SHARE WITH FRIENDS", url=share_url)],
+        [InlineKeyboardButton(f"CONTACT @{support}", url=f"https://t.me/{support}")],
         [styled_button("◀️ BACK", "back_main", "danger")],
     ])
     await send_blockquote(context.bot, chat_id, text, reply_markup=kb)
@@ -1968,8 +1961,8 @@ async def profile_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"𝐑𝐄𝐅𝐄𝐑𝐑𝐀𝐋𝐒 : {ref_count}\n⚡"
     )
     kb = InlineKeyboardMarkup([
-        [styled_button("𝐑𝐄𝐅𝐄𝐑 & 𝐄𝐀𝐑𝐍", "refer_earn", "success")],
-        [InlineKeyboardButton(f"𝐂𝐎𝐍𝐓𝐀𝐂𝐓 @{support}", url=f"https://t.me/{support}")],
+        [styled_button("REFER & EARN", "refer_earn", "success")],
+        [InlineKeyboardButton(f"CONTACT @{support}", url=f"https://t.me/{support}")],
         [styled_button("◀️ BACK", "back_main", "danger")],
     ])
     await send_blockquote(context.bot, chat_id, text, reply_markup=kb)
@@ -2010,15 +2003,17 @@ async def pkg_select_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
         return
     sess = await _ensure_session(uid)
     sess["pending_plan"] = plan_key
+    hours = plan.get("hours", 0)
+    price = plan.get("price", 0)
     text = (
         "🛒 𝐏𝐋𝐀𝐍 𝐒𝐄𝐋𝐄𝐂𝐓𝐄𝐃\n\n"
-        f"⏱️ 𝐃𝐔𝐑𝐀𝐓𝐈𝐎𝐍 : {plan['mins']} 𝐌𝐢𝐧\n"
-        f"💰 𝐏𝐑𝐈𝐂𝐄 : ₹{plan['price']}\n\n"
+        f"⏱️ 𝐃𝐔𝐑𝐀𝐓𝐈𝐎𝐍 : {hours} 𝐇𝐨𝐮𝐫𝐬\n"
+        f"💰 𝐏𝐑𝐈𝐂𝐄 : ₹{price}\n\n"
         "𝐏𝐚𝐲𝐦𝐞𝐧𝐭 𝐦𝐞𝐭𝐡𝐨𝐝 𝐬𝐞𝐥𝐞𝐜𝐭 𝐤𝐚𝐫𝐞𝐢𝐧:\n⚡"
     )
     await send_blockquote(
         context.bot, chat_id, text,
-        reply_markup=plan_selected_kb(plan_key, int(plan["price"])))
+        reply_markup=plan_selected_kb(plan_key, int(price)))
 
 
 async def pay_upi_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -2041,9 +2036,9 @@ async def pay_upi_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "order_id": order_id,
         "telegram_id": uid,
         "plan_key": plan_key,
-        "plan_label": plan["label"],
-        "mins": plan["mins"],
-        "price": plan["price"],
+        "plan_label": plan.get("label", f"{plan.get('hours', 0)} Hours"),
+        "hours": plan.get("hours", 0),
+        "price": plan.get("price", 0),
         "status": "pending",
     }
     PAYMENTS_DB[order_id] = order
@@ -2052,8 +2047,8 @@ async def pay_upi_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     caption = (
         f"<blockquote>💳 𝐔𝐏𝐈 𝐏𝐀𝐘𝐌𝐄𝐍𝐓\n\n"
         f"𝐎𝐑𝐃𝐄𝐑 𝐈𝐃 : {order_id}\n"
-        f"𝐀𝐌𝐎𝐔𝐍𝐓 : ₹{plan['price']}\n"
-        f"𝐃𝐔𝐑𝐀𝐓𝐈𝐎𝐍 : {plan['mins']} 𝐌𝐢𝐧\n\n"
+        f"𝐀𝐌𝐎𝐔𝐍𝐓 : ₹{plan.get('price', 0)}\n"
+        f"𝐃𝐔𝐑𝐀𝐓𝐈𝐎𝐍 : {plan.get('hours', 0)} 𝐇𝐨𝐮𝐫𝐬\n\n"
         f"1. 𝐐𝐑 𝐬𝐜𝐚𝐧 𝐤𝐚𝐫𝐨\n"
         f"2. 𝐏𝐚𝐲𝐦𝐞𝐧𝐭 𝐤𝐚𝐫𝐨\n"
         f"3. 𝐒𝐜𝐫𝐞𝐞𝐧𝐬𝐡𝐨𝐭 𝐛𝐡𝐞𝐣𝐨\n⚡</blockquote>"
@@ -2090,10 +2085,10 @@ async def handle_payment_photo(update: Update, context: ContextTypes.DEFAULT_TYP
     plan = pkgs.get(plan_key)
     if not plan:
         return
-    # Find latest pending order for this user & plan
     order_id = None
     for oid, o in PAYMENTS_DB.items():
-        if o.get("telegram_id") == uid and o.get("plan_key") == plan_key and o.get("status") == "pending":
+        if (o.get("telegram_id") == uid and o.get("plan_key") == plan_key
+                and o.get("status") == "pending"):
             order_id = oid
     if not order_id:
         order_id = "REQ" + str(int(time.time() * 1000))
@@ -2101,9 +2096,9 @@ async def handle_payment_photo(update: Update, context: ContextTypes.DEFAULT_TYP
             "order_id": order_id,
             "telegram_id": uid,
             "plan_key": plan_key,
-            "plan_label": plan["label"],
-            "mins": plan["mins"],
-            "price": plan["price"],
+            "plan_label": plan.get("label", f"{plan.get('hours', 0)} Hours"),
+            "hours": plan.get("hours", 0),
+            "price": plan.get("price", 0),
             "status": "pending",
         }
     PAYMENTS_DB[order_id]["screenshot_file_id"] = update.message.photo[-1].file_id
@@ -2113,19 +2108,18 @@ async def handle_payment_photo(update: Update, context: ContextTypes.DEFAULT_TYP
         context.bot, chat_id,
         "📸 𝐒𝐜𝐫𝐞𝐞𝐧𝐬𝐡𝐨𝐭 𝐫𝐞𝐜𝐞𝐢𝐯𝐞𝐝\n\n"
         f"🆔 {order_id}\n"
-        f"📦 {plan['label']}\n"
-        f"💰 ₹{plan['price']}\n\n"
+        f"📦 {plan.get('label')}\n"
+        f"💰 ₹{plan.get('price')}\n\n"
         "⏳ 𝐀𝐝𝐦𝐢𝐧 𝐚𝐩𝐩𝐫𝐨𝐯𝐚𝐥 𝐤𝐚 𝐢𝐧𝐭𝐞𝐳𝐚𝐚𝐫 𝐡𝐚𝐢.\n⚡")
 
-    # Send to admins
     admin_caption = (
         f"💳 𝐍𝐞𝐰 𝐏𝐚𝐲𝐦𝐞𝐧𝐭 𝐑𝐞𝐪𝐮𝐞𝐬𝐭\n\n"
         f"🆔 {order_id}\n"
         f"👤 User: {update.effective_user.first_name or 'User'}\n"
         f"🆔 User ID: {uid}\n"
-        f"📦 Plan: {plan['label']}\n"
-        f"⏳ Hours: {plan['mins']} Min\n"
-        f"💰 Amount: ₹{plan['price']}"
+        f"📦 Plan: {plan.get('label')}\n"
+        f"⏳ Hours: {plan.get('hours')} Hours\n"
+        f"💰 Amount: ₹{plan.get('price')}"
     )
     kb = InlineKeyboardMarkup([
         [
@@ -2164,14 +2158,14 @@ async def payment_decision_callback(update: Update, context: ContextTypes.DEFAUL
         return
 
     target = order["telegram_id"]
-    mins = int(order.get("mins", 0))
+    hours = int(order.get("hours", 0))
     price = order.get("price", 0)
     label = order.get("plan_label", "Plan")
 
     if action == "pay_approve":
         order["status"] = "approved"
         _save_payments_db()
-        grant_access(target, mins * 60)
+        grant_access(target, hours * 3600)
         remain = format_remaining_time(target)
         await send_blockquote(
             context.bot, target,
@@ -2182,7 +2176,7 @@ async def payment_decision_callback(update: Update, context: ContextTypes.DEFAUL
             reply_markup=main_menu_kb(target))
         await send_blockquote(
             context.bot, q.message.chat_id,
-            f"✅ 𝐀𝐏𝐏𝐑𝐎𝐕𝐄𝐃\n\n🆔 {order_id}\n👤 User: {target}\n📦 {label} ({mins} Min)\n💰 ₹{price}\n⚡")
+            f"✅ 𝐀𝐏𝐏𝐑𝐎𝐕𝐄𝐃\n\n🆔 {order_id}\n👤 User: {target}\n📦 {label} ({hours}h)\n💰 ₹{price}\n⚡")
     else:
         order["status"] = "rejected"
         _save_payments_db()
@@ -2196,7 +2190,7 @@ async def payment_decision_callback(update: Update, context: ContextTypes.DEFAUL
 
 
 # ============================================================
-# LEADERBOARD (Pagination)
+# LEADERBOARD
 # ============================================================
 def _leaderboard_data() -> List[Tuple[str, int]]:
     rows = []
@@ -2232,19 +2226,16 @@ async def leaderboard_callback(update: Update, context: ContextTypes.DEFAULT_TYP
     kb = InlineKeyboardMarkup([
         [
             styled_button(f"{page + 1}/{total_pages}", "noop", "primary"),
-            styled_button("𝐍𝐄𝐗𝐓", f"leaderboard:{page + 1}", "primary"),
+            styled_button("NEXT", f"leaderboard:{page + 1}", "primary"),
         ],
         [
-            styled_button("𝐑𝐄𝐅𝐑𝐄𝐒𝐇", f"leaderboard:{page}", "success"),
+            styled_button("REFRESH", f"leaderboard:{page}", "success"),
             styled_button("◀️ BACK", "buy_access", "danger"),
         ],
     ])
     await send_blockquote(context.bot, chat_id, "\n".join(lines), reply_markup=kb)
 
 
-# ============================================================
-# BACK TO MAIN MENU (NEW MESSAGE)
-# ============================================================
 async def back_main_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query
     uid = q.from_user.id
@@ -2260,40 +2251,40 @@ async def back_main_callback(update: Update, context: ContextTypes.DEFAULT_TYPE)
 
 
 # ============================================================
-# ADMIN PANEL (Sequential — no edit)
+# ADMIN PANEL
 # ============================================================
 def admin_panel_kb() -> InlineKeyboardMarkup:
-    maint = "🔴 𝐌𝐀𝐈𝐍𝐓𝐄𝐍𝐀𝐍𝐂𝐄 𝐎𝐍" if maintenance_mode else "🟢 𝐌𝐀𝐈𝐍𝐓𝐄𝐍𝐀𝐍𝐂𝐄 𝐎𝐅𝐅"
-    capt = "🔐 𝐂𝐀𝐏𝐓𝐂𝐇𝐀 𝐎𝐍" if captcha_enabled else "🔓 𝐂𝐀𝐏𝐓𝐂𝐇𝐀 𝐎𝐅𝐅"
+    maint = "🔴 MAINTENANCE ON" if maintenance_mode else "🟢 MAINTENANCE OFF"
+    capt = "🔐 CAPTCHA ON" if captcha_enabled else "🔓 CAPTCHA OFF"
     return InlineKeyboardMarkup([
         [
-            styled_button("🔥 𝐅𝐈𝐑𝐄𝐁𝐀𝐒𝐄 𝐃𝐁𝐒", "adm_fb", "primary"),
-            styled_button("👥 𝐔𝐒𝐄𝐑𝐒", "adm_users", "primary"),
+            styled_button("🔥 FIREBASE DBS", "adm_fb", "primary"),
+            styled_button("👥 USERS", "adm_users", "primary"),
         ],
         [
-            styled_button("💰 𝐏𝐑𝐈𝐂𝐈𝐍𝐆 𝐏𝐋𝐀𝐍𝐒", "adm_plans", "success"),
-            styled_button("📢 𝐁𝐑𝐎𝐀𝐃𝐂𝐀𝐒𝐓", "adm_broadcast", "success"),
+            styled_button("💰 PRICING PLANS", "adm_plans", "success"),
+            styled_button("📢 BROADCAST", "adm_broadcast", "success"),
         ],
         [
-            styled_button("💳 𝐒𝐄𝐓 𝐔𝐏𝐈", "adm_set_upi", "success"),
-            styled_button("📸 𝐒𝐄𝐓 𝐐𝐑", "adm_set_qr", "success"),
+            styled_button("💳 SET UPI", "adm_set_upi", "success"),
+            styled_button("📸 SET QR", "adm_set_qr", "success"),
         ],
         [
-            styled_button("📢 𝐎𝐓𝐏 𝐆𝐑𝐎𝐔𝐏", "adm_otp_group", "primary"),
-            styled_button("🔗 𝐂𝐇𝐀𝐍𝐍𝐄𝐋𝐒", "adm_channels", "primary"),
+            styled_button("📢 OTP GROUP", "adm_otp_group", "primary"),
+            styled_button("🔗 CHANNELS", "adm_channels", "primary"),
         ],
         [
             styled_button(maint, "adm_toggle_maint", "danger"),
             styled_button(capt, "adm_toggle_captcha", "primary"),
         ],
         [
-            styled_button("🎁 𝐆𝐈𝐅𝐓 𝐀𝐂𝐂𝐄𝐒𝐒", "adm_gift", "success"),
-            styled_button("📊 𝐒𝐓𝐀𝐓𝐒", "adm_stats", "primary"),
+            styled_button("🎁 GIFT ACCESS", "adm_gift", "success"),
+            styled_button("📊 STATS", "adm_stats", "primary"),
         ],
         [
-            styled_button("📞 𝐒𝐄𝐓 𝐂𝐎𝐍𝐓𝐀𝐂𝐓", "adm_set_contact", "primary"),
+            styled_button("📞 SET CONTACT", "adm_set_contact", "primary"),
         ],
-        [styled_button("🏠 𝐌𝐄𝐍𝐔", "back_main", "danger")],
+        [styled_button("🏠 MENU", "back_main", "danger")],
     ])
 
 
@@ -2363,7 +2354,7 @@ async def admin_generic_callback(update: Update, context: ContextTypes.DEFAULT_T
             per_fb = global_device_cache.get("per_fb", {}) or {}
             for url, tag in global_fb_list:
                 c = per_fb.get(tag) or {}
-                lines.append(f"🔥 {tag} — 🟢 {c.get('online',0)} | 🔴 {c.get('offline',0)}")
+                lines.append(f"🔥 {tag} — 🟢 {c.get('online', 0)} | 🔴 {c.get('offline', 0)}")
         lines.append(f"\nTotal: {len(global_fb_list)}/{MAX_FIREBASES}\n⚡")
         rows = []
         for i, (url, tag) in enumerate(global_fb_list):
@@ -2372,7 +2363,7 @@ async def admin_generic_callback(update: Update, context: ContextTypes.DEFAULT_T
                 styled_button(f"🗑 Del {tag}", f"adm_fb_del_confirm:{i}", "danger"),
             ])
         if len(global_fb_list) < MAX_FIREBASES:
-            rows.append([styled_button("➕ 𝐀𝐃𝐃 𝐅𝐈𝐑𝐄𝐁𝐀𝐒𝐄", "adm_fb_add", "success")])
+            rows.append([styled_button("➕ ADD FIREBASE", "adm_fb_add", "success")])
         rows.append([styled_button("◀️ BACK", "admin_panel", "danger")])
         await send_blockquote(context.bot, chat_id, "\n".join(lines),
                               reply_markup=InlineKeyboardMarkup(rows))
@@ -2397,7 +2388,7 @@ async def admin_generic_callback(update: Update, context: ContextTypes.DEFAULT_T
             _, tag = global_fb_list[idx]
             kb = InlineKeyboardMarkup([
                 [
-                    styled_button("✅ 𝐘𝐄𝐒 𝐃𝐄𝐋𝐄𝐓𝐄", f"adm_fb_del_yes:{idx}", "danger"),
+                    styled_button("✅ YES DELETE", f"adm_fb_del_yes:{idx}", "danger"),
                     styled_button("❌ CANCEL", "adm_fb", "primary"),
                 ]
             ])
@@ -2443,7 +2434,7 @@ async def admin_generic_callback(update: Update, context: ContextTypes.DEFAULT_T
         current = BOT_SETTINGS.get("support_username", "ExoraSupport")
         await send_blockquote(context.bot, chat_id,
             f"📞 𝐒𝐄𝐓 𝐂𝐎𝐍𝐓𝐀𝐂𝐓 𝐔𝐒𝐄𝐑𝐍𝐀𝐌𝐄\n\nCurrent: @{current}\n\n"
-            "Naya support username bhejo (bina @ ke ya @ ke saath):\n⚡")
+            "Naya support username bhejo:\n⚡")
         return
 
     if data == "adm_channels":
@@ -2453,7 +2444,7 @@ async def admin_generic_callback(update: Update, context: ContextTypes.DEFAULT_T
             lines.append(f"{i+1}. {ch.get('label', ch['id'])}")
             rows.append([styled_button(f"🗑 REMOVE {ch.get('label', ch['id'])}[:30]",
                                        f"adm_ch_del:{i}", "danger")])
-        rows.append([styled_button("➕ 𝐀𝐃𝐃 𝐂𝐇𝐀𝐍𝐍𝐄𝐋", "adm_ch_add", "success")])
+        rows.append([styled_button("➕ ADD CHANNEL", "adm_ch_add", "success")])
         rows.append([styled_button("◀️ BACK", "admin_panel", "danger")])
         if not REQUIRED_CHANNELS:
             lines.append("No channels configured.")
@@ -2563,13 +2554,13 @@ async def admin_generic_callback(update: Update, context: ContextTypes.DEFAULT_T
         pkgs = BOT_SETTINGS.get("packages", DEFAULT_PACKAGES)
         lines = ["💰 𝐏𝐑𝐈𝐂𝐈𝐍𝐆 𝐏𝐋𝐀𝐍𝐒\n"]
         for k, p in pkgs.items():
-            lines.append(f"• {p['label']} — ₹{p['price']} (limit {p['limit']})")
+            lines.append(f"• {p.get('label')} — ₹{p.get('price')}")
         lines.append("⚡")
         rows = []
         for k, p in pkgs.items():
-            rows.append([styled_button(f"🗑 DELETE {p['label']}",
+            rows.append([styled_button(f"🗑 DELETE {p.get('label')}",
                                        f"adm_plan_del_confirm:{k}", "danger")])
-        rows.append([styled_button("➕ 𝐀𝐃𝐃 𝐏𝐋𝐀𝐍", "adm_plan_add", "success")])
+        rows.append([styled_button("➕ ADD PLAN", "adm_plan_add", "success")])
         rows.append([styled_button("◀️ BACK", "admin_panel", "danger")])
         await send_blockquote(context.bot, chat_id, "\n".join(lines),
                               reply_markup=InlineKeyboardMarkup(rows))
@@ -2578,7 +2569,7 @@ async def admin_generic_callback(update: Update, context: ContextTypes.DEFAULT_T
     if data == "adm_plan_add":
         context.user_data["admin_action"] = "adm_plan_add_hours"
         await send_blockquote(context.bot, chat_id,
-            "➕ 𝐀𝐃𝐃 𝐏𝐋𝐀𝐍\n\nStep 1: Duration (Minutes)?\nExample: `120`\n⚡")
+            "➕ 𝐀𝐃𝐃 𝐏𝐋𝐀𝐍\n\nStep 1: Kitne Hours ka plan hai?\nExample: `3`\n⚡")
         return
 
     if data.startswith("adm_plan_del_confirm:"):
@@ -2702,12 +2693,13 @@ async def admin_text_input(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if action == "adm_user_search":
         context.user_data.pop("admin_action", None)
         q = text.strip().lstrip("@")
-        target_id = None
-        if q.isdigit():
-            target_id = int(q)
         found = None
-        if target_id:
-            found = (str(target_id), _ensure_user_record(target_id))
+        if q.isdigit():
+            tid = int(q)
+            if str(tid) in REFERRAL_DB:
+                found = (str(tid), _ensure_user_record(tid))
+            else:
+                found = (str(tid), _ensure_user_record(tid))
         else:
             for k, rec in REFERRAL_DB.items():
                 if str(rec.get("username", "")).lower() == q.lower():
@@ -2828,19 +2820,19 @@ async def admin_text_input(update: Update, context: ContextTypes.DEFAULT_TYPE):
             reply_markup=admin_panel_kb())
         return
 
-    # Plans add: step 1 hours/mins
     if action == "adm_plan_add_hours":
         try:
-            mins = int(text.strip())
-            if mins <= 0:
+            hours = int(text.strip())
+            if hours <= 0:
                 raise ValueError
         except ValueError:
-            await send_blockquote(context.bot, chat_id, "❌ Sirf minutes number bhejo.\n⚡")
+            await send_blockquote(context.bot, chat_id,
+                "❌ Sirf ghante (hours) number bhejo. Example: `3`\n⚡")
             return
-        context.user_data["adm_plan_minutes"] = mins
+        context.user_data["adm_plan_hours"] = hours
         context.user_data["admin_action"] = "adm_plan_add_price"
         await send_blockquote(context.bot, chat_id,
-            f"✅ Duration: {mins} Min\n\nStep 2: Price (₹)?\nExample: `40`\n⚡")
+            f"✅ Hours: {hours}\n\nStep 2: Price (₹)?\nExample: `40`\n⚡")
         return
 
     if action == "adm_plan_add_price":
@@ -2849,17 +2841,18 @@ async def admin_text_input(update: Update, context: ContextTypes.DEFAULT_TYPE):
             if price <= 0:
                 raise ValueError
         except ValueError:
-            await send_blockquote(context.bot, chat_id, "❌ Sirf price number bhejo.\n⚡")
+            await send_blockquote(context.bot, chat_id,
+                "❌ Sirf price number bhejo. Example: `40`\n⚡")
             return
-        mins = context.user_data.pop("adm_plan_minutes", 0)
+        hours = context.user_data.pop("adm_plan_hours", 0)
         context.user_data.pop("admin_action", None)
-        if not mins:
+        if not hours:
             await send_blockquote(context.bot, chat_id, "❌ Error. Dubara try karo.\n⚡")
             return
-        key = str(mins)
-        label = f"{mins} Min"
+        key = f"{hours}h"
+        label = f"{hours} Hours" if hours > 1 else "1 Hour"
         BOT_SETTINGS.setdefault("packages", {})[key] = {
-            "mins": mins, "price": price, "limit": price * 3, "label": label,
+            "hours": hours, "price": price, "label": label,
         }
         _save_settings()
         await send_blockquote(context.bot, chat_id,
@@ -2923,11 +2916,8 @@ async def _maintenance_loop(bot):
             logger.error("maintenance loop: %s", exc)
 
 
-# ============================================================
-# POST INIT / POST STOP / ERROR
-# ============================================================
 async def _post_init(app):
-    logger.info("EXORA OTP BOT started (sequential flow).")
+    logger.info("EXORA OTP BOT started.")
     asyncio.create_task(_maintenance_loop(app.bot))
     asyncio.create_task(_global_device_refresh_loop())
 
@@ -2947,9 +2937,6 @@ async def _error_handler(update: object, context: ContextTypes.DEFAULT_TYPE):
     logger.error("Handler error: %s", context.error)
 
 
-# ============================================================
-# ADMIN COMMAND
-# ============================================================
 async def admin_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     uid = update.effective_user.id
     if uid not in ADMIN_IDS:
@@ -2967,6 +2954,7 @@ async def admin_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query
     data = q.data or ""
+    logger.info("[CALLBACK] data=%s uid=%s", data, q.from_user.id)
 
     if data == "force_verify":
         await force_verify_callback(update, context)
@@ -2975,28 +2963,17 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await q.answer()
         return
 
-    # Admin callbacks
     if data == "admin_panel":
         await admin_panel_callback(update, context)
         return
     if data.startswith("adm_"):
-        if data.startswith("adm_fb") or data.startswith("adm_ch") or \
-           data.startswith("adm_plan") or data == "adm_plans" or \
-           data == "adm_users" or data == "adm_gift" or \
-           data.startswith("adm_user") or data.startswith("adm_gift_") or \
-           data in ("adm_toggle_maint", "adm_toggle_captcha", "adm_stats",
-                    "adm_set_upi", "adm_set_qr", "adm_otp_group",
-                    "adm_set_contact", "adm_channels", "adm_broadcast",
-                    "adm_fb_add", "adm_ch_add", "adm_plan_add"):
-            await admin_generic_callback(update, context)
-            return
+        await admin_generic_callback(update, context)
+        return
 
-    # Payment approve/reject
     if data.startswith("pay_approve:") or data.startswith("pay_reject:"):
         await payment_decision_callback(update, context)
         return
 
-    # User menu buttons (sequential)
     if data == "my_devices":
         await my_devices_callback(update, context)
         return
@@ -3061,7 +3038,7 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
 def main():
     global bot_instance
     print("=" * 60)
-    print("  EXORA OTP BOT — SEQUENTIAL FLOW FINAL")
+    print("  EXORA OTP BOT — FIXED")
     print(f"  Admins: {ADMIN_IDS}")
     print(f"  Max Firebases: {MAX_FIREBASES}")
     print(f"  Trial: {NEW_USER_TRIAL_MINUTES} min | Referral: {REFERRAL_MINUTES} min")
