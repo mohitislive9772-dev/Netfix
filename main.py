@@ -1,7 +1,7 @@
 
 #!/usr/bin/env python3
 """
-EXORA OTP BOT — FINAL (Single File, All Bugs Fixed)
+EXORA OTP BOT — FINAL (Single File, All Fixes Applied)
 """
 
 import os
@@ -518,6 +518,7 @@ _PHONE_PATTERNS = [
     re.compile(r'(?:^|\s|:)([6-9][0-9]{9})(?:\s|$|\.)'),
 ]
 _PHONE_RE = re.compile(r'(?:\+?91[-\s]?|0)?([6-9]\d{9})')
+_VALID_PHONE_RE = re.compile(r'^[6-9]\d{9}$')
 
 
 # ============================================================
@@ -573,7 +574,7 @@ async def get_user_remaining_text(uid: int) -> str:
 
 
 # ============================================================
-# FIREBASE HELPERS (FIXED ONLINE + DEEP PHONE EXTRACT)
+# FIREBASE HELPERS (FIXED ONLINE + DEEP PHONE + NO DUPLICATES)
 # ============================================================
 def normalize_fb_url(url: str) -> Optional[str]:
     try:
@@ -771,6 +772,23 @@ def _find_phone_deep(obj) -> str:
 
 def _get_mob_no(info):
     return _find_phone_deep(info)
+
+
+def _get_raw_attr(info: dict, keys: Tuple[str, ...]) -> str:
+    if not isinstance(info, dict):
+        return "—"
+    for k in keys:
+        v = info.get(k)
+        if v is not None and str(v).strip() and str(v).strip() != "-":
+            return str(v).strip()
+    # Deep search 1 level
+    for v in info.values():
+        if isinstance(v, dict):
+            for k in keys:
+                vv = v.get(k)
+                if vv is not None and str(vv).strip() and str(vv).strip() != "-":
+                    return str(vv).strip()
+    return "—"
 
 
 def _newest_messages(msgs, limit=FB_MESSAGES_LIMIT):
@@ -992,6 +1010,9 @@ async def fetch_devices_from_one(fb_url: str, fb_tag: str,
             try:
                 if not isinstance(info, dict):
                     continue
+                cid_s = str(cid).strip()
+                if not cid_s or cid_s.lower() in ("null", "undefined", "none"):
+                    continue
                 is_online = _is_online(info)
                 if only_online and not is_online:
                     continue
@@ -1008,18 +1029,18 @@ async def fetch_devices_from_one(fb_url: str, fb_tag: str,
                         ext = extract_phone_from_messages(m_data)
                         if ext:
                             phone = ext
-                # Skip entries without a valid real phone number (stops N/A & @FREEOTPPANNELS promo)
-                if not phone:
+                # Skip fake/promo entries without a valid 10-digit Indian phone
+                if not phone or not _VALID_PHONE_RE.fullmatch(phone):
                     continue
-                prefixed_id = f"{fb_tag}|{cid}"
+                prefixed_id = f"{fb_tag}|{cid_s}"
                 result[prefixed_id] = {
-                    "name": _get_device_name(info, cid),
+                    "name": _get_device_name(info, cid_s),
                     "phone": phone,
                     "raw": info,
                     "online": is_online,
                     "fb_url": fb_url,
                     "fb_tag": fb_tag,
-                    "real_cid": cid,
+                    "real_cid": cid_s,
                 }
             except Exception:
                 continue
@@ -1085,10 +1106,20 @@ async def fetch_devices_all_firebases(fb_list: List[tuple],
              for url, tag in fb_list]
     results = await asyncio.gather(*tasks, return_exceptions=True)
     merged = {}
+    seen_phones = set()
+    seen_cids = set()
     for r in results:
         if isinstance(r, Exception) or not r:
             continue
         for k, v in list(r.items())[:max_per_fb]:
+            phone = str(v.get("phone") or "").strip()
+            real_cid = str(v.get("real_cid") or "").strip()
+            if not _VALID_PHONE_RE.fullmatch(phone):
+                continue
+            if phone in seen_phones or real_cid in seen_cids:
+                continue
+            seen_phones.add(phone)
+            seen_cids.add(real_cid)
             merged[k] = v
     return merged
 
@@ -1837,7 +1868,7 @@ async def force_verify_callback(update: Update, context: ContextTypes.DEFAULT_TY
 
 
 # ============================================================
-# GENERATE NUMBER (FIXED: live refresh + valid phone only)
+# GENERATE NUMBER (FIXED: live refresh + valid phone only + no dup)
 # ============================================================
 async def generate_number_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query
@@ -1858,31 +1889,48 @@ async def generate_number_callback(update: Update, context: ContextTypes.DEFAULT
     devices = dict(global_device_cache.get("devices") or {})
     sess["fb_list"] = list(global_fb_list)
 
-    if not devices:
+    valid_devices = {
+        k: v for k, v in devices.items()
+        if _VALID_PHONE_RE.fullmatch(str(v.get("phone") or "").strip())
+    }
+
+    if not valid_devices:
         try:
             await refresh_global_device_cache()
             devices = dict(global_device_cache.get("devices") or {})
+            valid_devices = {
+                k: v for k, v in devices.items()
+                if _VALID_PHONE_RE.fullmatch(str(v.get("phone") or "").strip())
+            }
         except Exception as exc:
             logger.warning("live refresh failed: %s", exc)
 
-    if not devices:
+    if not valid_devices:
         await _safe_edit_callback_message(
             q, "⚠️ *No online number ready.*",
             parse_mode="Markdown", reply_markup=connect_inline_kb(uid))
         return
 
-    device_id, info = random.choice(list(devices.items()))
+    # Avoid immediately repeating exact same number if multiple available
+    prev_dev = sess.get("current_device")
+    choice_pool = list(valid_devices.items())
+    if len(choice_pool) > 1 and prev_dev:
+        filtered = [(k, v) for k, v in choice_pool if k != prev_dev]
+        if filtered:
+            choice_pool = filtered
+
+    device_id, info = random.choice(choice_pool)
     sess["devices"] = {device_id: info}
     sess["current_device"] = device_id
     sess["mode"] = "online"
 
     tag = info.get("fb_tag", "?")
     real_cid = info.get("real_cid", device_id)
-    phone = info.get("phone") or "N/A"
+    phone = info.get("phone") or "—"
     raw = info.get("raw") or {}
-    network = raw.get("network") or raw.get("operator") or "—"
-    android = raw.get("android") or raw.get("androidVersion") or raw.get("os") or "—"
-    battery = raw.get("battery") or raw.get("batteryLevel") or "—"
+    network = _get_raw_attr(raw, ("network", "operator", "carrier", "simOperator"))
+    android = _get_raw_attr(raw, ("android", "androidVersion", "os", "sdk", "version"))
+    battery = _get_raw_attr(raw, ("battery", "batteryLevel", "battery_level", "bat"))
     if isinstance(battery, (int, float)):
         battery = f"{int(battery)}%"
 
@@ -2001,6 +2049,7 @@ async def _sms_monitor_loop(bot, uid: int, chat_id: int, device_id: str,
     stop_reason = None
     try:
         tag, real_cid = _parse_prefixed(device_id)
+        real_cid = real_cid.strip()
         if not resolved_fb_url:
             resolved_fb_url = (state or {}).get("fb_url") or _find_fb_url_by_tag(uid, tag)
         if not resolved_fb_url:
@@ -2164,8 +2213,8 @@ def start_sms_monitor(bot, uid: int, chat_id: int, device_id: str,
 def _parse_prefixed(device_id: str):
     if "|" in device_id:
         parts = device_id.split("|", 1)
-        return parts[0], parts[1]
-    return "", device_id
+        return parts[0].strip(), parts[1].strip()
+    return "", device_id.strip()
 
 
 def _find_fb_url_by_tag(uid: int, tag: str) -> Optional[str]:
@@ -2262,12 +2311,12 @@ def firebase_connected_kb(uid: int):
 def _build_device_view(device_id: str, info: dict):
     tag = info.get("fb_tag", "?")
     real_cid = info.get("real_cid", device_id)
-    phone = info.get("phone") or "N/A"
+    phone = info.get("phone") or "—"
     online = bool(info.get("online"))
     raw = info.get("raw") or {}
-    network = raw.get("network") or raw.get("operator") or "—"
-    android = raw.get("android") or raw.get("androidVersion") or raw.get("os") or "—"
-    battery = raw.get("battery") or raw.get("batteryLevel") or "—"
+    network = _get_raw_attr(raw, ("network", "operator", "carrier", "simOperator"))
+    android = _get_raw_attr(raw, ("android", "androidVersion", "os", "sdk", "version"))
+    battery = _get_raw_attr(raw, ("battery", "batteryLevel", "battery_level", "bat"))
     if isinstance(battery, (int, float)):
         battery = f"{int(battery)}%"
     text = (
@@ -3139,7 +3188,7 @@ async def admin_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 # ============================================================
-# MENU CALLBACK (EXACT REFER UI + EXPIRED FLOW FIX)
+# MENU CALLBACK (EXACT ERA REFER UI + EXPIRED FLOW FIX)
 # ============================================================
 async def menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query
@@ -3236,17 +3285,17 @@ async def menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await _safe_edit_callback_message(
                 q,
                 "👥 𝐑ᴇꜰᴇʀ & 𝐄ᴀʀɴ\n\n"
-                "🎁 𝐇ᴀʀ ꜱᴜᴄᴄᴇꜱꜱꜰᴜʟ ʀᴇꜰᴇʀʀᴀʟ ᴘᴇ +1 hour 𝐅𝐑𝐄𝐄 ᴀᴄᴄᴇꜱꜱ!\n\n"
-                f"🔗 𝐓ᴜᴍʜᴀʀᴀ 𝐑ᴇғᴇʀʀᴀʟ 𝐋ɪɴᴋ:\n{refer_link}\n\n"
+                "💎 𝐇ᴀʀ 𝐒ᴜᴄᴄᴇꜱꜱꜰᴜʟ 𝐑ᴇꜰᴇʀʀᴀʟ 𝐏ᴇ +1 ʜᴏᴜʀ 𝐅ʀᴇᴇ 𝐀ᴄᴄᴇꜱꜱ!\n\n"
+                f"🔗 𝐓ᴜᴍʜᴀʀᴀ 𝐑ᴇꜰᴇʀʀᴀʟ 𝐋ɪɴᴋ:\n{refer_link}\n\n"
                 "📌 𝐀ᴄᴄᴇꜱꜱ ᴛᴀʙ ᴍɪʟᴇɢᴀ ᴊᴀʙ ᴅᴜꜱʀᴀ ʙᴀɴᴅᴀ\n"
                 " ᴄʜᴀɴɴᴇʟꜱ ᴊᴏɪɴ ᴋᴀʀᴋᴇ ʙᴏᴛ ꜱᴛᴀʀᴛ ᴋᴀʀᴇ.",
                 parse_mode="Markdown",
                 reply_markup=InlineKeyboardMarkup([
                     [
-                        styled_button("📋 ᴄᴏᴘʏ ᴍʏ ʟɪɴᴋ", f"copy_link:{refer_link}", "primary"),
-                        InlineKeyboardButton("⬆️ ꜱʜᴀʀᴇ", url=share_url),
+                        styled_button("📋 𝐂ᴏᴘʏ 𝐌ʏ 𝐋ɪɴᴋ", f"copy_link:{refer_link}", "primary"),
+                        InlineKeyboardButton("⬆️ 𝐒ʜᴀʀᴇ", url=share_url),
                     ],
-                    [styled_button("« ᴍᴇɴᴜ", "menu_back", "danger")],
+                    [styled_button("« 𝐌ᴇɴᴜ", "menu_back", "danger")],
                 ]))
             return
 
