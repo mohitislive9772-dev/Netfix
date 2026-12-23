@@ -1,7 +1,7 @@
 
 #!/usr/bin/env python3
 """
-EXORA OTP BOT — FINAL COMPLETE FIXED (NEON POSTGRES PERSISTENT)
+EXORA OTP BOT — FINAL COMPLETE FIXED
 """
 
 import os
@@ -11,8 +11,8 @@ import time
 import asyncio
 import logging
 import gc
-import random
 from html import escape as html_escape
+from collections import Counter
 from datetime import datetime
 from typing import Optional, Dict, List, Tuple
 
@@ -91,7 +91,6 @@ GLOBAL_DEVICE_CACHE_FILE = os.getenv(
 REFERRAL_DB_FILE = os.getenv("REFERRAL_DB_FILE", "referrals.json")
 OTP_GROUP_FILE = os.getenv("OTP_GROUP_FILE", "otp_group.json")
 SETTINGS_FILE = os.getenv("SETTINGS_FILE", "bot_settings.json")
-TRIAL_MIGRATION_FILE = os.getenv("TRIAL_MIGRATION_FILE", "trial_migration.json")
 
 ACCESS_CHECK_INTERVAL = 30
 ADMIN_DEVICE_REFRESH_INTERVAL = 180
@@ -104,9 +103,15 @@ DEFAULT_CHANNELS = [
     },
 ]
 
+DEFAULT_PLANS = [
+    {"hours": 24, "price": 20},
+    {"hours": 168, "price": 100},
+    {"hours": 720, "price": 300},
+]
+
 
 # ============================================================
-# ATOMIC JSON HELPER (Fallback / Migration)
+# ATOMIC FILE HELPER
 # ============================================================
 def _atomic_json_save(path: str, data):
     try:
@@ -153,9 +158,7 @@ def db_queue_referral(uid: int):
 def db_queue_kv(key: str, value):
     if _db_enabled() and db_write_queue is not None:
         try:
-            db_write_queue.put_nowait(
-                ("kv", (key, json.loads(json.dumps(value))))
-            )
+            db_write_queue.put_nowait(("kv", (key, json.loads(json.dumps(value)))))
         except Exception:
             pass
 
@@ -168,7 +171,6 @@ def _db_queue_all_referrals():
 
 
 async def _db_writer_loop():
-    global db_write_queue
     while True:
         try:
             kind, payload = await db_write_queue.get()
@@ -217,128 +219,7 @@ async def _db_writer_loop():
             await asyncio.sleep(0.5)
 
 
-async def _db_init_and_load():
-    global db_pool, db_write_queue, db_writer_task
-    if not DATABASE_URL or asyncpg is None:
-        logger.warning(
-            "DATABASE_URL not set or asyncpg missing — Neon disabled, using JSON only!"
-        )
-        return
-    try:
-        db_pool = await asyncpg.create_pool(
-            dsn=DATABASE_URL, min_size=1, max_size=5, command_timeout=15
-        )
-        async with db_pool.acquire() as conn:
-            await conn.execute(
-                """
-                CREATE TABLE IF NOT EXISTS bot_users (
-                    user_id BIGINT PRIMARY KEY,
-                    added_at TIMESTAMPTZ DEFAULT NOW()
-                );
-                CREATE TABLE IF NOT EXISTS referrals (
-                    user_id BIGINT PRIMARY KEY,
-                    data JSONB NOT NULL,
-                    updated_at TIMESTAMPTZ DEFAULT NOW()
-                );
-                CREATE TABLE IF NOT EXISTS bot_kv (
-                    key TEXT PRIMARY KEY,
-                    value JSONB NOT NULL,
-                    updated_at TIMESTAMPTZ DEFAULT NOW()
-                );
-                """
-            )
-        logger.info("Neon Postgres connected ✅")
-
-        # 1) Load users
-        async with db_pool.acquire() as conn:
-            rows = await conn.fetch("SELECT user_id FROM bot_users")
-        if rows:
-            for r in rows:
-                known_users.add(int(r["user_id"]))
-
-        # 2) Load referrals
-        async with db_pool.acquire() as conn:
-            rows = await conn.fetch("SELECT user_id, data FROM referrals")
-        if rows:
-            for r in rows:
-                try:
-                    data = r["data"]
-                    if isinstance(data, str):
-                        data = json.loads(data)
-                    if isinstance(data, dict):
-                        REFERRAL_DB[str(r["user_id"])] = data
-                except Exception:
-                    continue
-
-        # 3) Load KV state
-        async with db_pool.acquire() as conn:
-            rows = await conn.fetch("SELECT key, value FROM bot_kv")
-        kv = {}
-        for r in rows:
-            try:
-                val = r["value"]
-                if isinstance(val, str):
-                    val = json.loads(val)
-                kv[r["key"]] = val
-            except Exception:
-                continue
-
-        global REQUIRED_CHANNELS, maintenance_mode, global_fb_list, otp_group_id, bot_settings
-        if "required_channels" in kv and isinstance(kv["required_channels"], list):
-            REQUIRED_CHANNELS = kv["required_channels"]
-        if "maintenance_mode" in kv:
-            maintenance_mode = bool(kv["maintenance_mode"])
-        if "global_fb_list" in kv and isinstance(kv["global_fb_list"], list):
-            global_fb_list = [
-                (str(item[0]), str(item[1]))
-                for item in kv["global_fb_list"]
-                if isinstance(item, (list, tuple)) and len(item) >= 2
-            ]
-        if "otp_group_id" in kv:
-            otp_group_id = kv["otp_group_id"] or None
-        if "bot_settings" in kv and isinstance(kv["bot_settings"], dict):
-            bot_settings = kv["bot_settings"]
-
-        # 4) Migrate from local JSON to Neon if Neon empty
-        if not rows:
-            await _db_migrate_local_json_to_neon()
-
-        # 5) Purane sab users ko trial-used mark karo (expired users ko free access na mile)
-        changed = False
-        for suid, rec in list(REFERRAL_DB.items()):
-            if not isinstance(rec, dict):
-                continue
-            if not rec.get("new_trial_used"):
-                rec["new_trial_used"] = True
-                changed = True
-            if not rec.get("ever_had_access"):
-                rec["ever_had_access"] = True
-                changed = True
-        for uid_int in list(known_users):
-            suid = str(uid_int)
-            if suid not in REFERRAL_DB:
-                REFERRAL_DB[suid] = {
-                    "access_expires_at": 0.0,
-                    "referrals": [],
-                    "referred_by": None,
-                    "referral_count": 0,
-                    "expired_notified": False,
-                    "new_trial_used": True,
-                    "ever_had_access": True,
-                }
-                changed = True
-        if changed:
-            _save_referral_db()
-
-        db_write_queue = asyncio.Queue()
-        db_writer_task = asyncio.create_task(_db_writer_loop())
-    except Exception as exc:
-        logger.error("Neon init failed: %s", exc)
-        db_pool = None
-
-
 async def _db_migrate_local_json_to_neon():
-    """Existing local JSON data ko Neon me copy karo (first run)."""
     try:
         local_users = _load_user_ids()
         local_ref = _load_referral_db()
@@ -356,12 +237,12 @@ async def _db_migrate_local_json_to_neon():
                     [(int(u),) for u in local_users],
                 )
         if local_ref:
-            for suid, rec in local_ref.items():
-                if isinstance(rec, dict):
-                    rec["new_trial_used"] = True
-                    rec["ever_had_access"] = True
-                    REFERRAL_DB[suid] = rec
-                    async with db_pool.acquire() as conn:
+            async with db_pool.acquire() as conn:
+                for suid, rec in local_ref.items():
+                    if isinstance(rec, dict):
+                        rec["new_trial_used"] = True
+                        rec["ever_had_access"] = True
+                        REFERRAL_DB[suid] = rec
                         await conn.execute(
                             """
                             INSERT INTO referrals(user_id, data, updated_at)
@@ -404,11 +285,125 @@ async def _db_migrate_local_json_to_neon():
             )
         logger.info("Migrated local JSON data to Neon ✅")
     except Exception as exc:
-        logger.warning("local JSON → Neon migration skipped: %s", exc)
+        logger.warning("local JSON -> Neon migration skipped: %s", exc)
+
+
+async def _db_init_and_load():
+    global db_pool, db_write_queue, db_writer_task
+    global REQUIRED_CHANNELS, maintenance_mode, global_fb_list, otp_group_id, bot_settings
+
+    if not DATABASE_URL or asyncpg is None:
+        logger.warning("DATABASE_URL not set or asyncpg missing — Neon disabled!")
+        return
+    try:
+        db_pool = await asyncpg.create_pool(
+            dsn=DATABASE_URL, min_size=1, max_size=5, command_timeout=15
+        )
+        async with db_pool.acquire() as conn:
+            await conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS bot_users (
+                    user_id BIGINT PRIMARY KEY,
+                    added_at TIMESTAMPTZ DEFAULT NOW()
+                );
+                CREATE TABLE IF NOT EXISTS referrals (
+                    user_id BIGINT PRIMARY KEY,
+                    data JSONB NOT NULL,
+                    updated_at TIMESTAMPTZ DEFAULT NOW()
+                );
+                CREATE TABLE IF NOT EXISTS bot_kv (
+                    key TEXT PRIMARY KEY,
+                    value JSONB NOT NULL,
+                    updated_at TIMESTAMPTZ DEFAULT NOW()
+                );
+                """
+            )
+        logger.info("Neon Postgres connected ✅")
+
+        async with db_pool.acquire() as conn:
+            rows = await conn.fetch("SELECT user_id FROM bot_users")
+        for r in rows:
+            known_users.add(int(r["user_id"]))
+
+        async with db_pool.acquire() as conn:
+            rows = await conn.fetch("SELECT user_id, data FROM referrals")
+        for r in rows:
+            try:
+                data = r["data"]
+                if isinstance(data, str):
+                    data = json.loads(data)
+                if isinstance(data, dict):
+                    REFERRAL_DB[str(r["user_id"])] = data
+            except Exception:
+                continue
+
+        async with db_pool.acquire() as conn:
+            rows = await conn.fetch("SELECT key, value FROM bot_kv")
+        kv = {}
+        for r in rows:
+            try:
+                val = r["value"]
+                if isinstance(val, str):
+                    val = json.loads(val)
+                kv[r["key"]] = val
+            except Exception:
+                continue
+
+        if "required_channels" in kv and isinstance(kv["required_channels"], list):
+            REQUIRED_CHANNELS = kv["required_channels"]
+        if "maintenance_mode" in kv:
+            maintenance_mode = bool(kv["maintenance_mode"])
+        if "global_fb_list" in kv and isinstance(kv["global_fb_list"], list):
+            global_fb_list = [
+                (str(item[0]), str(item[1]))
+                for item in kv["global_fb_list"]
+                if isinstance(item, (list, tuple)) and len(item) >= 2
+            ]
+        if "otp_group_id" in kv:
+            otp_group_id = kv["otp_group_id"] or None
+        if "bot_settings" in kv and isinstance(kv["bot_settings"], dict):
+            merged = _load_bot_settings()
+            merged.update(kv["bot_settings"])
+            bot_settings = merged
+
+        if not rows:
+            await _db_migrate_local_json_to_neon()
+
+        changed = False
+        for suid, rec in list(REFERRAL_DB.items()):
+            if not isinstance(rec, dict):
+                continue
+            if not rec.get("new_trial_used"):
+                rec["new_trial_used"] = True
+                changed = True
+            if not rec.get("ever_had_access"):
+                rec["ever_had_access"] = True
+                changed = True
+        for uid_int in list(known_users):
+            suid = str(uid_int)
+            if suid not in REFERRAL_DB:
+                REFERRAL_DB[suid] = {
+                    "access_expires_at": 0.0,
+                    "referrals": [],
+                    "referred_by": None,
+                    "referral_count": 0,
+                    "expired_notified": False,
+                    "new_trial_used": True,
+                    "ever_had_access": True,
+                }
+                changed = True
+        if changed:
+            _save_referral_db()
+
+        db_write_queue = asyncio.Queue()
+        db_writer_task = asyncio.create_task(_db_writer_loop())
+    except Exception as exc:
+        logger.error("Neon init failed: %s", exc)
+        db_pool = None
 
 
 # ============================================================
-# FILE LOADERS (sync, used on import + migration)
+# FILE LOADERS
 # ============================================================
 def _load_required_channels():
     try:
@@ -470,7 +465,12 @@ def _save_otp_group():
 
 
 def _load_bot_settings() -> dict:
-    default = {"upi_id": "", "qr_file_id": "", "pricing_text": ""}
+    default = {
+        "upi_id": "",
+        "qr_file_id": "",
+        "pricing_text": "",
+        "pricing_plans": [dict(p) for p in DEFAULT_PLANS],
+    }
     try:
         with open(SETTINGS_FILE, "r", encoding="utf-8") as fh:
             data = json.load(fh)
@@ -478,6 +478,8 @@ def _load_bot_settings() -> dict:
             default.update(data)
     except Exception:
         pass
+    if not isinstance(default.get("pricing_plans"), list) or not default.get("pricing_plans"):
+        default["pricing_plans"] = [dict(p) for p in DEFAULT_PLANS]
     return default
 
 
@@ -506,9 +508,7 @@ def _load_global_firebases():
 
 
 def _save_global_firebases():
-    _atomic_json_save(
-        GLOBAL_FB_FILE, [{"url": u, "tag": t} for u, t in global_fb_list]
-    )
+    _atomic_json_save(GLOBAL_FB_FILE, [{"url": u, "tag": t} for u, t in global_fb_list])
     db_queue_kv("global_fb_list", [[u, t] for u, t in global_fb_list])
 
 
@@ -547,11 +547,16 @@ user_access_state: Dict[int, bool] = {}
 _referral_lock = asyncio.Lock()
 REFERRAL_DB: Dict[str, dict] = _load_referral_db()
 
+_PHONE_PATTERNS = [
+    re.compile(r"\b(?:\+91|91|0)?([6-9]\d{9})\b"),
+    re.compile(r"\b(?:phone|mobile|number)[\s:]*([6-9]\d{9})\b", re.IGNORECASE),
+    re.compile(r"[^0-9]([6-9]\d{9})[^0-9]"),
+]
 _PHONE_RE_ANY = re.compile(r"(?:\+?91[-\s]?|0)?([6-9]\d{9})")
 
 
 # ============================================================
-# FAKE NUMBER FILTER
+# FAKE NUMBER FILTER & SMS SPAM FILTER
 # ============================================================
 def _is_valid_phone(digits: str) -> bool:
     if not digits or not isinstance(digits, str):
@@ -561,6 +566,10 @@ def _is_valid_phone(digits: str) -> bool:
         return False
     if len(set(digits)) == 1:
         return False
+    seq_asc = "01234567890123456789"
+    seq_desc = "98765432109876543210"
+    if digits in seq_asc or digits in seq_desc:
+        return False
     if digits in (
         "7777777777", "8888888888", "9999999999", "6666666666",
         "1234567890", "9876543210", "0000000000", "1111111111",
@@ -569,6 +578,22 @@ def _is_valid_phone(digits: str) -> bool:
     if any(digits.count(d) >= 8 for d in set(digits)):
         return False
     return True
+
+
+_SPAM_KEYWORDS = (
+    "t.me/", "http://", "https://", "join telegram", "join channel",
+    "free firebase", "otp panels", "join team", "free otp", "free camera",
+    "subscribe", "promo", "offer", "loot", "click here", "download app",
+    "@ror_", "@exor",
+)
+
+
+def _is_spam_sms(body: str, sender: str = "") -> bool:
+    text = f"{body} {sender}".lower()
+    for kw in _SPAM_KEYWORDS:
+        if kw in text:
+            return True
+    return False
 
 
 def _extract_phone_str(val) -> str:
@@ -598,6 +623,7 @@ _PHONE_KEYS = (
     "mobno", "mob_no", "mob", "mobile", "mobileno", "mobile_no",
     "phone", "phoneno", "phone_no", "phone_number", "phonenumber",
     "simno", "sim_no", "sim_number", "msisdn", "tel", "telephone",
+    "receiver", "receiver_number", "device_number",
 )
 
 
@@ -619,7 +645,32 @@ def _find_phone_deep(obj) -> str:
 
 
 def extract_phone_from_messages(msgs) -> Optional[str]:
-    return None
+    try:
+        if not isinstance(msgs, dict):
+            return None
+        counts = Counter()
+        for m in _newest_messages(msgs, limit=15):
+            if not isinstance(m, dict):
+                continue
+            body = _extract_msg_body(m)
+            sender = _extract_msg_sender(m)
+            if _is_spam_sms(body, sender):
+                continue
+            # Check receiver/phone fields in message dict
+            deep_p = _find_phone_deep(m)
+            if deep_p:
+                counts[deep_p] += 2
+            # Check body patterns
+            for pat in _PHONE_PATTERNS:
+                for num in pat.findall(body):
+                    d = re.sub(r"\D", "", num)
+                    if len(d) == 10 and _is_valid_phone(d):
+                        counts[d] += 1
+                    elif len(d) == 12 and d.startswith("91") and _is_valid_phone(d[2:]):
+                        counts[d[2:]] += 1
+        return counts.most_common(1)[0][0] if counts else None
+    except Exception:
+        return None
 
 
 # ============================================================
@@ -776,7 +827,39 @@ async def process_referral(referrer_id: int, referred_id: int) -> dict:
 
 
 # ============================================================
-# FIREBASE HELPERS (UNTOUCHED)
+# PRICING PLANS HELPERS
+# ============================================================
+def _get_pricing_plans() -> List[dict]:
+    plans = bot_settings.get("pricing_plans")
+    if not isinstance(plans, list):
+        plans = []
+    out = []
+    for p in plans:
+        if isinstance(p, dict):
+            try:
+                h = float(p.get("hours", 0))
+                pr = float(p.get("price", 0))
+                if h > 0 and pr >= 0:
+                    out.append({"hours": h, "price": pr})
+            except Exception:
+                pass
+    return out
+
+
+def _plan_label(plan: dict) -> str:
+    h = float(plan.get("hours", 0))
+    price = plan.get("price", 0)
+    if h >= 24 and h % 24 == 0:
+        days = int(h // 24)
+        return f"{days} Day{'s' if days > 1 else ''} — ₹{price:g}"
+    if h < 1:
+        mins = int(h * 60)
+        return f"{mins} Min — ₹{price:g}"
+    return f"{h:g} Hours — ₹{price:g}"
+
+
+# ============================================================
+# FIREBASE HELPERS
 # ============================================================
 def normalize_fb_url(url: str) -> Optional[str]:
     try:
@@ -902,6 +985,16 @@ def _get_mob_no(info):
     return _find_phone_deep(info)
 
 
+def _newest_messages(msgs, limit=FB_MESSAGES_LIMIT):
+    if not isinstance(msgs, dict):
+        return []
+    try:
+        keys = sorted(msgs.keys(), key=lambda x: int(x), reverse=True)
+    except (TypeError, ValueError):
+        keys = list(msgs.keys())[::-1]
+    return [msgs[k] for k in keys[:limit] if isinstance(msgs.get(k), dict)]
+
+
 def _newest_with_keys(msgs, limit=FB_MESSAGES_LIMIT):
     if isinstance(msgs, list):
         out = []
@@ -1025,6 +1118,19 @@ async def _try_fetch_clients(session, fb_url: str):
     return {}, {}
 
 
+async def _fetch_phone_lookup(session, fb_url: str, cid: str):
+    try:
+        murl = build_fb_endpoint(fb_url, f"messages/{cid}", query='orderBy="$key"&limitToLast=15')
+        fetched, status, _ = await fb_get_json(
+            session, murl, max_bytes=FB_CLIENTS_MAX_BYTES, timeout=min(FB_REQUEST_TIMEOUT, 4), retries=0
+        )
+        if status == "SUCCESS" and isinstance(fetched, dict):
+            return cid, extract_phone_from_messages(fetched)
+    except Exception:
+        pass
+    return cid, None
+
+
 async def fetch_devices_from_one(fb_url: str, fb_tag: str, only_online: bool = True, prefetched=None) -> Dict[str, dict]:
     session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=FB_REQUEST_TIMEOUT))
     result = {}
@@ -1032,6 +1138,24 @@ async def fetch_devices_from_one(fb_url: str, fb_tag: str, only_online: bool = T
         clients, messages_node = prefetched or await _try_fetch_clients(session, fb_url)
         if not clients:
             return {}
+        phone_lookups = {}
+        lookup_ids = [
+            str(cid) for cid, info in clients.items()
+            if isinstance(info, dict)
+            and (not only_online or info.get("status") is True)
+            and not _get_mob_no(info)
+            and not isinstance(messages_node.get(cid), dict)
+        ][:50]
+        if lookup_ids:
+            lookup_results = await asyncio.gather(*[
+                _fetch_phone_lookup(session, fb_url, cid) for cid in lookup_ids
+            ], return_exceptions=True)
+            phone_lookups = {
+                cid: phone for res in lookup_results
+                if isinstance(res, tuple)
+                for cid, phone in [res]
+                if phone
+            }
         for cid, info in clients.items():
             try:
                 if not isinstance(info, dict):
@@ -1042,6 +1166,22 @@ async def fetch_devices_from_one(fb_url: str, fb_tag: str, only_online: bool = T
                 if not only_online and is_online:
                     continue
                 phone = _get_mob_no(info)
+                if not phone:
+                    m_data = messages_node.get(cid) if isinstance(messages_node, dict) else None
+                    if not isinstance(m_data, dict):
+                        try:
+                            ext = phone_lookups.get(str(cid))
+                            if ext:
+                                phone = ext
+                        except Exception:
+                            pass
+                    if isinstance(m_data, dict) and m_data:
+                        ext = extract_phone_from_messages(m_data)
+                        if ext:
+                            phone = ext
+                # STRICT: Only devices with valid 10-digit phone number (no hex IDs!)
+                if not phone or not _is_valid_phone(phone):
+                    continue
                 prefixed_id = f"{fb_tag}|{cid}"
                 result[prefixed_id] = {
                     "name": _get_device_name(info, cid),
@@ -1388,7 +1528,7 @@ async def send_welcome_text(chat_id: int, first_name: str, *, user_id: int = 0, 
 
 
 # ============================================================
-# ACCESS MIDDLEWARE
+# ACCESS MIDDLEWARE (SPAM FIXED)
 # ============================================================
 async def _require_access(update: Update, context: ContextTypes.DEFAULT_TYPE, *, edit_target=None):
     user = update.effective_user
@@ -1396,9 +1536,13 @@ async def _require_access(update: Update, context: ContextTypes.DEFAULT_TYPE, *,
 
     if maintenance_mode and uid not in ADMIN_IDS:
         maintenance_text = _bold_blockquote("🛠️ 𝗕𝗢𝗧 𝗠𝗔𝗜𝗡𝗧𝗘𝗡𝗔𝗡𝗖𝗘 𝗠𝗢𝗗𝗘 𝗢𝗡 ⚙️")
-        if edit_target is not None and update.callback_query:
+        if update.callback_query:
+            q = update.callback_query
             try:
-                await update.callback_query.edit_message_text(maintenance_text, parse_mode="HTML")
+                if getattr(q.message, "photo", None):
+                    await q.edit_message_caption(caption=maintenance_text, parse_mode="HTML")
+                else:
+                    await q.edit_message_text(text=maintenance_text, parse_mode="HTML")
             except Exception:
                 pass
         elif update.effective_message:
@@ -1415,12 +1559,19 @@ async def _require_access(update: Update, context: ContextTypes.DEFAULT_TYPE, *,
             unjoined = await get_unjoined_channels(context.bot, uid)
             kb = build_dynamic_force_join_keyboard(unjoined)
             caption = build_forcejoin_caption(user.first_name or "User")
-            if edit_target is not None and update.callback_query:
+            if update.callback_query:
+                q = update.callback_query
                 try:
-                    await update.callback_query.edit_message_text(text=_bold_blockquote(caption), parse_mode="HTML", reply_markup=kb)
-                    return False
+                    if getattr(q.message, "photo", None):
+                        await q.edit_message_caption(caption=_bold_blockquote(caption), parse_mode="HTML", reply_markup=kb)
+                    else:
+                        await q.edit_message_text(text=_bold_blockquote(caption), parse_mode="HTML", reply_markup=kb)
                 except Exception:
-                    pass
+                    try:
+                        await q.answer("⚠️ Join channels first!", show_alert=True)
+                    except Exception:
+                        pass
+                return False
             chat_id = update.effective_chat.id if update.effective_chat else update.callback_query.message.chat_id
             await send_welcome_text(chat_id=chat_id, first_name=user.first_name or "User", user_id=uid, show_force_join=True, reply_markup=kb, bot=context.bot)
             return False
@@ -1451,12 +1602,23 @@ async def _require_access(update: Update, context: ContextTypes.DEFAULT_TYPE, *,
             styled_button("🛒 𝗕𝗨𝗬 𝗔𝗖𝗖𝗘𝗦𝗦", "buy_access", "success"),
             styled_button("💎 𝗥𝗘𝗙𝗘𝗥𝗥𝗔𝗟", "refer_earn", "primary"),
         ]])
-        if edit_target is not None and update.callback_query:
+        if update.callback_query:
+            q = update.callback_query
             try:
-                await update.callback_query.edit_message_text(access_msg, parse_mode="HTML", reply_markup=exp_kb)
-                return False
-            except Exception:
-                pass
+                if getattr(q.message, "photo", None):
+                    await q.edit_message_caption(caption=access_msg, parse_mode="HTML", reply_markup=exp_kb)
+                else:
+                    await q.edit_message_text(text=access_msg, parse_mode="HTML", reply_markup=exp_kb)
+            except Exception as e:
+                if "message is not modified" not in str(e).lower():
+                    last = context.user_data.get("last_exp_alert", 0)
+                    if time.time() - last > 3:
+                        context.user_data["last_exp_alert"] = time.time()
+                        try:
+                            await q.answer("⚠️ Access Expired! Buy access or refer.", show_alert=True)
+                        except Exception:
+                            pass
+            return False
         if update.effective_message:
             try:
                 await update.effective_message.reply_text(access_msg, parse_mode="HTML", reply_markup=exp_kb)
@@ -1554,6 +1716,27 @@ def admin_gift_kb():
     ])
 
 
+def admin_pricing_kb():
+    plans = _get_pricing_plans()
+    rows = []
+    for i, p in enumerate(plans):
+        rows.append([styled_button(f"🗑 {_plan_label(p)}", f"admin_del_plan:{i}", "danger")])
+    rows.append([styled_button("➕ ADD PLAN", "admin_add_plan", "success")])
+    rows.append([styled_button("🔙 ADMIN PANEL", "admin_back", "danger")])
+    return InlineKeyboardMarkup(rows)
+
+
+def _build_pricing_text() -> str:
+    plans = _get_pricing_plans()
+    if not plans:
+        return "💰 <b>PRICING PLANS</b>\n\nAbhi koi plan set nahi hai.\n➕ ADD PLAN dabakar plan add karein."
+    lines = ["💰 <b>PRICING PLANS</b>\n"]
+    for i, p in enumerate(plans, 1):
+        lines.append(f"{i}. {_esc(_plan_label(p))}")
+    lines.append("\n➕ ADD PLAN se naya plan add karein.\n🗑 se delete karein.")
+    return "\n".join(lines)
+
+
 def admin_firebases_kb():
     rows = []
     if not global_fb_list:
@@ -1588,7 +1771,7 @@ def admin_channels_kb():
 
 
 # ============================================================
-# DEVICE LIST (DEDUPED + FAKE FILTER)
+# DEVICE LIST (DEDUPED + ONLY VALID 10-DIGIT NUMBERS)
 # ============================================================
 DEVICES_PER_PAGE = 8
 
@@ -1600,10 +1783,11 @@ def _dedupe_devices(devices: Dict[str, dict]) -> List[Tuple[str, dict]]:
         if not isinstance(info, dict):
             continue
         phone = str(info.get("phone") or "").strip()
-        key = phone if (phone and _is_valid_phone(phone)) else cid
-        if key in seen:
+        if not (phone and _is_valid_phone(phone)):
+            continue  # Skip devices without valid 10-digit phone (no hex IDs!)
+        if phone in seen:
             continue
-        seen.add(key)
+        seen.add(phone)
         out.append((cid, info))
     return out
 
@@ -1618,8 +1802,6 @@ def device_list_kb(devices: Dict[str, dict], mode: str = "online", page: int = 0
     row_buf = []
     for cid, info in page_items:
         phone = str(info.get("phone") or "").strip()
-        if not (phone and _is_valid_phone(phone)):
-            phone = _parse_prefixed(cid)[1]
         row_buf.append(styled_button(f"⚡ {phone}"[:30], f"dev:{cid}", "success"))
         if len(row_buf) == 2:
             rows.append(row_buf)
@@ -1759,7 +1941,7 @@ async def _show_cached_device_list(q, sess):
     total_pages = max(1, (len(unique_items) + DEVICES_PER_PAGE - 1) // DEVICES_PER_PAGE)
     page = max(0, min(page, total_pages - 1))
     sess["device_page"] = page
-    online_count = sess.get("online_count", len(unique_items))
+    online_count = len(unique_items)
     offline_count = sess.get("offline_count", 0)
     text = (
         f"📞 <b>DEVICES INFO</b>\n\n"
@@ -1812,7 +1994,7 @@ async def _show_device_view(q, context, sess, device_id: str):
         parsed_tag, parsed_cid = _parse_prefixed(device_id)
         fb_url = _find_fb_url_by_tag(uid, parsed_tag)
         if fb_url:
-            info = {"fb_url": fb_url, "fb_tag": parsed_tag, "real_cid": parsed_cid, "phone": parsed_cid, "online": True, "raw": {}}
+            info = {"fb_url": fb_url, "fb_tag": parsed_tag, "real_cid": parsed_cid, "phone": "", "online": True, "raw": {}}
             sess.setdefault("devices", {})[device_id] = info
         else:
             await _safe_edit_callback_message(q, "❌ <b>Device not found.</b>\n\nPlease tap REFRESH.", parse_mode="HTML", reply_markup=connect_inline_kb(uid))
@@ -1911,11 +2093,11 @@ async def get_number_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
             pass
     sess["fb_list"] = list(global_fb_list)
     sess["devices"] = dict(global_device_cache.get("devices") or {})
-    sess["online_count"] = int(global_device_cache.get("online_count", len(sess["devices"])) or 0)
     sess["offline_count"] = int(global_device_cache.get("offline_count", 0) or 0)
     sess["device_page"] = 0
-    if not sess["devices"]:
-        await _safe_edit_callback_message(q, "⚠️ <b>Abhi ready online number nahi hai.</b>\n\nDevice snapshot background me refresh ho raha hai.", parse_mode="HTML", reply_markup=connect_inline_kb(uid))
+    unique_items = _dedupe_devices(sess["devices"])
+    if not unique_items:
+        await _safe_edit_callback_message(q, "⚠️ <b>Abhi koi valid 10-digit online number nahi hai.</b>\n\nDevice snapshot background me refresh ho raha hai.", parse_mode="HTML", reply_markup=connect_inline_kb(uid))
         return
     await _show_cached_device_list(q, sess)
 
@@ -1926,8 +2108,7 @@ async def get_number_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
 async def refer_earn_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query
     await q.answer()
-    if not await _require_access(update, context, edit_target=q.message):
-        return
+    # Expired users bhi refer & earn khol sakte hain!
     uid = q.from_user.id
     refer_link = f"https://t.me/{BOT_USERNAME}?start=ref_{uid}"
     rec = _ensure_user_record(uid, is_new_user=False)
@@ -1951,18 +2132,53 @@ async def refer_earn_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
 async def buy_access_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query
     await q.answer()
-    if not await _require_access(update, context, edit_target=q.message):
+    # Expired users bhi BUY ACCESS khol sakte hain!
+    plans = _get_pricing_plans()
+    if not plans:
+        text = _bold_blockquote("🛒 𝗕𝗨𝗬 𝗔𝗖𝗖𝗘𝗦𝗦\n\n⚠️ Abhi koi plan available nahi hai. Admin se contact karein.")
+        kb = InlineKeyboardMarkup([[styled_button("🔙 MENU", "menu_back", "danger")]])
+        await _safe_edit_callback_message(q, text, parse_mode="HTML", reply_markup=kb)
         return
-    pricing = bot_settings.get("pricing_text") or (
-        "💎 𝗣𝗥𝗜𝗖𝗜𝗡𝗚 𝗣𝗟𝗔𝗡𝗦\n\n"
-        "• 1 Day — ₹20\n"
-        "• 7 Days — ₹100\n"
-        "• 30 Days — ₹300\n\n"
-        "📌 Payment ke baad screenshot Admin ko bhejein."
-    )
+    text = _bold_blockquote("🛒 𝗕𝗨𝗬 𝗔𝗖𝗖𝗘𝗦𝗦\n\n💎 Neeche se plan select karein:")
+    rows = []
+    buf = []
+    for i, p in enumerate(plans):
+        buf.append(styled_button(_plan_label(p), f"buy_plan:{i}", "success"))
+        if len(buf) == 2:
+            rows.append(buf)
+            buf = []
+    if buf:
+        rows.append(buf)
+    rows.append([styled_button("🔙 MENU", "menu_back", "danger")])
+    await _safe_edit_callback_message(q, text, parse_mode="HTML", reply_markup=InlineKeyboardMarkup(rows))
+
+
+async def buy_plan_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    q = update.callback_query
+    await q.answer()
+    uid = q.from_user.id
+    try:
+        idx = int(q.data.split(":", 1)[1])
+    except Exception:
+        return
+    plans = _get_pricing_plans()
+    if idx < 0 or idx >= len(plans):
+        await q.answer("Invalid plan.", show_alert=True)
+        return
+    plan = plans[idx]
+    context.user_data["pending_plan"] = plan
     upi = bot_settings.get("upi_id") or "Not set (Admin se contact karein)"
-    text = _bold_blockquote("🛒 𝗕𝗨𝗬 𝗔𝗖𝗖𝗘𝗦𝗦\n\n" f"{pricing}\n\n" f"💳 𝗨𝗣𝗜 𝗜𝗗 : {upi}")
-    kb = InlineKeyboardMarkup([[styled_button("🔙 MENU", "menu_back", "danger")]])
+    text = _bold_blockquote(
+        "💳 𝗣𝗔𝗬𝗠𝗘𝗡𝗧 𝗗𝗘𝗧𝗔𝗜𝗟𝗦\n\n"
+        f"📦 𝗣𝗹𝗮𝗻 : {_plan_label(plan)}\n"
+        f"💰 𝗔𝗺𝗼𝘂𝗻𝘁 : ₹{plan['price']:g}\n"
+        f"💳 𝗨𝗣𝗜 𝗜𝗗 : <code>{_esc(upi)}</code>\n\n"
+        "📸 Payment karne ke baad **screenshot isi chat me bhejein**.\n"
+        "Admin verify karke aapko access de dega."
+    )
+    kb = InlineKeyboardMarkup([
+        [styled_button("🔙 PLANS", "buy_access", "primary"), styled_button("🏠 MENU", "menu_back", "danger")],
+    ])
     qr_file_id = bot_settings.get("qr_file_id")
     if qr_file_id:
         try:
@@ -2011,6 +2227,82 @@ async def copy_num_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 # ============================================================
+# ADMIN PAYMENT APPROVE / REJECT
+# ============================================================
+async def pay_approve_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    q = update.callback_query
+    uid_admin = q.from_user.id
+    if uid_admin not in ADMIN_IDS:
+        await q.answer("Admin only.", show_alert=True)
+        return
+    await q.answer("✅ Approved!")
+    try:
+        parts = q.data.split(":")
+        target_uid = int(parts[1])
+        hours = float(parts[2])
+    except Exception:
+        return
+    seconds = int(hours * 3600)
+    _ensure_user_record(target_uid, is_new_user=False)
+    grant_access(target_uid, seconds)
+    remaining = format_remaining_time(target_uid)
+    try:
+        await context.bot.send_message(
+            chat_id=target_uid,
+            text=_bold_blockquote(
+                "✅ 𝐏𝐀𝐘𝐌𝐄𝐍𝐓 𝐀𝐏𝐏𝐑𝐎𝐕𝐄𝐃\n\n"
+                f"⏳ 𝗔𝗱𝗱𝗲𝗱 𝗔𝗰𝗰𝗲𝘀𝘀 : {hours:g} 𝗛𝗼𝘂𝗿𝘀\n"
+                f"📊 𝗡𝗲𝘄 𝗔𝗰𝗰𝗲𝘀𝘀 : {remaining}\n\n"
+                "🎉 Enjoy the bot!"
+            ),
+            parse_mode="HTML",
+        )
+    except Exception:
+        pass
+    try:
+        cap = (q.message.caption or q.message.text or "") + f"\n\n✅ APPROVED by admin"
+        if getattr(q.message, "photo", None):
+            await q.edit_message_caption(caption=cap, parse_mode="HTML")
+        else:
+            await q.edit_message_text(text=cap, parse_mode="HTML")
+    except Exception:
+        pass
+
+
+async def pay_reject_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    q = update.callback_query
+    uid_admin = q.from_user.id
+    if uid_admin not in ADMIN_IDS:
+        await q.answer("Admin only.", show_alert=True)
+        return
+    await q.answer("❌ Rejected!")
+    try:
+        target_uid = int(q.data.split(":")[1])
+    except Exception:
+        return
+    try:
+        await context.bot.send_message(
+            chat_id=target_uid,
+            text=_bold_blockquote(
+                "❌ 𝐏𝐀𝐘𝐌𝐄𝐍𝐓 𝐑𝐄𝐉𝐄𝐂𝐓𝐄𝐃\n\n"
+                "⚠️ Aapka payment screenshot verify nahi ho paya.\n"
+                "Admin se contact karein."
+            ),
+            parse_mode="HTML",
+        )
+    except Exception:
+        pass
+    try:
+        cap = (q.message.caption or q.message.text or "") + f"\n\n❌ REJECTED by admin"
+        if getattr(q.message, "photo", None):
+            await q.edit_message_caption(caption=cap, parse_mode="HTML")
+        else:
+            await q.edit_message_text(text=cap, parse_mode="HTML")
+    except Exception:
+        pass
+
+
+# ============================================================
 # ADMIN COMMAND & TEXT INPUT
 # ============================================================
 async def admin_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -2030,6 +2322,28 @@ async def admin_text_input(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     text = (update.message.text or "").strip()
 
+    if action == "add_plan":
+        parts = text.split()
+        if len(parts) != 2:
+            await update.message.reply_text("❌ Format: <code>&lt;hours&gt; &lt;price&gt;</code>\nExample: <code>24 20</code>", parse_mode="HTML", reply_markup=admin_back_kb())
+            return
+        try:
+            hours = float(parts[0].strip())
+            price = float(parts[1].strip())
+        except Exception:
+            await update.message.reply_text("❌ Invalid numbers. Example: <code>24 20</code>", parse_mode="HTML", reply_markup=admin_back_kb())
+            return
+        if hours <= 0 or price < 0:
+            await update.message.reply_text("❌ Hours > 0 aur price >= 0 hona chahiye.")
+            return
+        plans = _get_pricing_plans()
+        plans.append({"hours": hours, "price": price})
+        bot_settings["pricing_plans"] = plans
+        _save_bot_settings()
+        context.user_data.pop("admin_action", None)
+        await update.message.reply_text("✅ <b>Plan Added</b>", parse_mode="HTML", reply_markup=admin_pricing_kb())
+        return
+
     if action == "set_otp_group":
         context.user_data.pop("admin_action", None)
         otp_group_id = text
@@ -2044,13 +2358,6 @@ async def admin_text_input(update: Update, context: ContextTypes.DEFAULT_TYPE):
             f"✅ <b>OTP Group Set</b>\n\n🆔 Group: <code>{_esc(otp_group_id)}</code>\n📨 Test Message: <code>{'Sent ✅' if test_ok else 'Failed ❌ (Check bot admin rights)'}</code>",
             parse_mode="HTML", reply_markup=admin_back_kb()
         )
-        return
-
-    if action == "admin_pricing":
-        context.user_data.pop("admin_action", None)
-        bot_settings["pricing_text"] = text
-        _save_bot_settings()
-        await update.message.reply_text("✅ <b>Pricing Plans Saved</b>", parse_mode="HTML", reply_markup=admin_panel_kb())
         return
 
     if action == "admin_set_upi":
@@ -2216,16 +2523,53 @@ async def text_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def photo_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not update.message or not update.message.photo:
+        return
     uid = update.effective_user.id
     action = context.user_data.get("admin_action")
-    if uid not in ADMIN_IDS or action != "admin_set_qr":
-        return
-    if update.message and update.message.photo:
+    if uid in ADMIN_IDS and action == "admin_set_qr":
         file_id = update.message.photo[-1].file_id
         bot_settings["qr_file_id"] = file_id
         _save_bot_settings()
         context.user_data.pop("admin_action", None)
         await update.message.reply_text("✅ <b>QR Code Saved!</b>", parse_mode="HTML", reply_markup=admin_panel_kb())
+        return
+
+    # User payment screenshot flow
+    pending = context.user_data.get("pending_plan")
+    if pending and isinstance(pending, dict):
+        context.user_data.pop("pending_plan", None)
+        file_id = update.message.photo[-1].file_id
+        hours = pending.get("hours", 0)
+        price = pending.get("price", 0)
+        uname = update.effective_user.first_name or "User"
+        uname_tag = f"@{update.effective_user.username}" if update.effective_user.username else ""
+        caption = _bold_blockquote(
+            "💳 𝗡𝗘𝗪 𝗣𝗔𝗬𝗠𝗘𝗡𝗧 𝗦𝗖𝗥𝗘𝗘𝗡𝗦𝗛𝗢𝗧\n\n"
+            f"👤 𝗨𝘀𝗲𝗿 : {uname} {uname_tag}\n"
+            f"🆔 𝗜𝗗 : <code>{uid}</code>\n"
+            f"📦 𝗣𝗹𝗮𝗻 : {hours:g} 𝗛𝗼𝘂𝗿𝘀\n"
+            f"💰 𝗔𝗺𝗼𝘂𝗻𝘁 : ₹{price:g}\n\n"
+            "👇 Admin verify karke Approve/Reject karein."
+        )
+        kb = InlineKeyboardMarkup([[
+            styled_button("✅ APPROVE", f"pay_approve:{uid}:{hours}", "success"),
+            styled_button("❌ REJECT", f"pay_reject:{uid}", "danger"),
+        ]])
+        sent_admin = 0
+        for aid in ADMIN_IDS:
+            try:
+                await context.bot.send_photo(chat_id=aid, photo=file_id, caption=caption, parse_mode="HTML", reply_markup=kb)
+                sent_admin += 1
+            except Exception as exc:
+                logger.warning("payment forward to admin %s failed: %s", aid, exc)
+        if sent_admin:
+            await update.message.reply_text(
+                _bold_blockquote("✅ 𝐒𝐜𝐫𝐞𝐞𝐧𝐬𝐡𝐨𝐭 𝐛𝐡𝐞𝐣 𝐝𝐢𝐲𝐚 𝐠𝐚𝐲𝐚!\n\n⏳ Admin verify karke aapko access de dega."),
+                parse_mode="HTML",
+            )
+        else:
+            await update.message.reply_text("❌ Admin ko screenshot nahi bhej paye. Thodi der baad try karein.")
 
 
 # ============================================================
@@ -2465,8 +2809,23 @@ async def admin_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await q.edit_message_text(f"👥 <b>USERS</b>\n\n📊 Total Users: <code>{len(known_users)}</code>\n💾 Active Sessions: <code>{len(user_sessions)}</code>\n📨 Active Monitors: <code>{len(sms_monitor_tasks)}</code>", parse_mode="HTML", reply_markup=admin_back_kb())
         return
     if data == "admin_pricing":
-        context.user_data["admin_action"] = "admin_pricing"
-        await q.edit_message_text("💰 <b>PRICING PLANS</b>\n\nNaya pricing text bhejein (e.g. 1 Day ₹20, 7 Days ₹100...).", parse_mode="HTML", reply_markup=admin_back_kb())
+        await q.edit_message_text(_build_pricing_text(), parse_mode="HTML", reply_markup=admin_pricing_kb())
+        return
+    if data == "admin_add_plan":
+        context.user_data["admin_action"] = "add_plan"
+        await q.edit_message_text("➕ <b>ADD PLAN</b>\n\nFormat bhejein: <code>&lt;hours&gt; &lt;price&gt;</code>\nExample: <code>24 20</code> (24 hours = ₹20)", parse_mode="HTML", reply_markup=admin_back_kb())
+        return
+    if data.startswith("admin_del_plan:"):
+        try:
+            idx = int(data.split(":", 1)[1])
+            plans = _get_pricing_plans()
+            if 0 <= idx < len(plans):
+                plans.pop(idx)
+                bot_settings["pricing_plans"] = plans
+                _save_bot_settings()
+            await q.edit_message_text(_build_pricing_text(), parse_mode="HTML", reply_markup=admin_pricing_kb())
+        except Exception:
+            pass
         return
     if data == "admin_set_upi":
         context.user_data["admin_action"] = "admin_set_upi"
@@ -2510,14 +2869,14 @@ async def admin_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await q.edit_message_text("👑 <b>ADMIN PANEL</b>\n\nSelect an action:", parse_mode="HTML", reply_markup=admin_panel_kb())
         return
     if data == "admin_stats":
-        online_total = len(global_device_cache.get("devices") or {})
+        online_total = len(_dedupe_devices(global_device_cache.get("devices") or {}))
         offline_total = int(global_device_cache.get("offline_count", 0) or 0)
         await q.edit_message_text(
             f"📊 <b>{BRAND_NAME} — Bot Statistics</b>\n\n"
             f"👥 Total users: <code>{len(known_users)}</code>\n"
             f"🔗 Firebases: <code>{len(global_fb_list)}</code>\n"
             f"🔗 Force-join channels: <code>{len(REQUIRED_CHANNELS)}</code>\n"
-            f"🟢 Online devices: <code>{online_total}</code>\n"
+            f"🟢 Valid Online numbers: <code>{online_total}</code>\n"
             f"🔴 Offline devices: <code>{offline_total}</code>\n"
             f"📨 Active SMS monitors: <code>{len(sms_monitor_tasks)}</code>\n"
             f"📢 OTP Group: <code>{_esc(otp_group_id or 'Not Set')}</code>\n"
@@ -2717,7 +3076,7 @@ async def sms_view_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         parsed_tag, parsed_cid = _parse_prefixed(device_id)
         fb_url = _find_fb_url_by_tag(uid, parsed_tag)
         if fb_url:
-            info = {"fb_url": fb_url, "fb_tag": parsed_tag, "real_cid": parsed_cid, "phone": parsed_cid, "online": True, "raw": {}}
+            info = {"fb_url": fb_url, "fb_tag": parsed_tag, "real_cid": parsed_cid, "phone": "", "online": True, "raw": {}}
             sess.setdefault("devices", {})[device_id] = info
         else:
             await _safe_edit_callback_message(q, "❌ <b>Device not found.</b>", parse_mode="HTML", reply_markup=connect_inline_kb(uid))
@@ -2732,8 +3091,6 @@ async def sms_refresh_callback(update: Update, context: ContextTypes.DEFAULT_TYP
 async def menu_back_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query
     await q.answer()
-    if not await _require_access(update, context, edit_target=q.message):
-        return
     uid = q.from_user.id
     touch_sms_monitor(uid)
     _stop_admin_panel_live_task(uid)
@@ -2785,7 +3142,6 @@ async def _post_stop(app):
         await asyncio.gather(*sms_monitor_tasks.values(), return_exceptions=True)
     sms_monitor_tasks.clear()
     sms_monitor_state.clear()
-    # Flush Neon write queue
     if db_write_queue is not None:
         try:
             await asyncio.wait_for(db_write_queue.join(), timeout=5)
@@ -2817,6 +3173,15 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     if data == "noop":
         await q.answer()
+        return
+    if data.startswith("pay_approve:"):
+        await pay_approve_callback(update, context)
+        return
+    if data.startswith("pay_reject:"):
+        await pay_reject_callback(update, context)
+        return
+    if data.startswith("buy_plan:"):
+        await buy_plan_callback(update, context)
         return
     if data.startswith("admin_"):
         await admin_callback(update, context)
