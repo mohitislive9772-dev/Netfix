@@ -6,7 +6,7 @@ EXORA OTP BOT — ROYAL GOLD FINAL
 - Strict Force Join + Captcha
 - OTP-active devices only
 - Device UI (ERA style) + Royal Gold theme
-- 5 min trial, 15 min/refer (0.3h), 10 min session
+- 15 min trial, 30 min/refer (0.5h), 10 min session
 - Hours-based packages, UPI QR + Admin Approve/Reject
 - OTP-only alert filter + OTP group forward
 """
@@ -61,9 +61,9 @@ SMS_MONITOR_DURATION = 600
 SMS_MONITOR_IDLE_TIMEOUT = 600
 OTP_ACTIVE_WINDOW_SEC = 7 * 24 * 3600   # last 7 days activity = OTP-active device
 
-NEW_USER_TRIAL_MINUTES = 5
+NEW_USER_TRIAL_MINUTES = 15
 NEW_USER_TRIAL_SECONDS = NEW_USER_TRIAL_MINUTES * 60
-REFERRAL_MINUTES = 15
+REFERRAL_MINUTES = 30
 REFERRAL_SECONDS = REFERRAL_MINUTES * 60
 GIFT_ACCESS_MAX_HOURS = 24 * 365
 
@@ -789,7 +789,9 @@ async def fetch_devices_from_one(fb_url: str, fb_tag: str,
                     continue
 
                 # OTP-active filter (sirf wahi devices jinki OTP aa rahi hai)
-                if only_otp_active:
+                # Agar root messages node available nahi hai (bad i DB / root denied),
+                # toh filter skip karo taaki online devices dikhein.
+                if only_otp_active and messages_node:
                     if not _has_recent_otp_activity(messages_node, cid_s):
                         continue
 
@@ -1147,7 +1149,6 @@ def main_menu_kb(uid: int) -> InlineKeyboardMarkup:
             styled_button("🎁 REFER & EARN", "refer_earn", "success"),
             styled_button("👤 PROFILE", "profile", "primary"),
         ],
-        [styled_button("⚡ PING", "ping", "primary")],
     ]
     if uid in ADMIN_IDS:
         rows.append([styled_button("👑 ADMIN PANEL", "admin_panel", "danger")])
@@ -1172,7 +1173,7 @@ def welcome_text(uid: int, first_name: str) -> str:
         f"👥 𝐓𝐨𝐭𝐚𝐥 𝐑𝐞𝐟𝐞𝐫𝐫𝐚𝐥𝐬 : {ref_count}\n"
         f"⏱ 𝐒𝐞𝐬𝐬𝐢𝐨𝐧 𝐑𝐮𝐥𝐞 : 10 𝐌𝐢𝐧 / 𝐍𝐮𝐦𝐛𝐞𝐫\n\n"
         f"🔗 𝐘𝐎𝐔𝐑 𝐋𝐈𝐍𝐊 :\n{ref_link}\n\n"
-        f"🎁 1 𝐑𝐄𝐅𝐄𝐑 = 0.3 𝐇𝐎𝐔𝐑𝐒\n⚡"
+        f"🎁 1 𝐑𝐄𝐅𝐄𝐑 = 30 𝐌𝐈𝐍𝐔𝐓𝐄𝐒\n⚡"
     )
 
 
@@ -1257,13 +1258,20 @@ async def require_access_or_send(update: Update, context: ContextTypes.DEFAULT_T
             return False
 
     if uid not in ADMIN_IDS and not has_access(uid):
+        # Naya user? Pehli baar 15 min free trial auto-grant karo
+        if claim_new_user_trial(uid):
+            await send_blockquote(
+                bot, chat_id,
+                "🎁 𝐅𝐑𝐄𝐄 𝐓𝐑𝐈𝐀𝐋 𝐀𝐂𝐓𝐈𝐕𝐀𝐓𝐄𝐃\n\n"
+                f"⏳ {NEW_USER_TRIAL_MINUTES} 𝐌𝐢𝐧𝐮𝐭𝐞𝐬 𝐅𝐫𝐞𝐞 𝐀𝐜𝐜𝐞𝐬𝐬\n⚡")
+            return True
         ref_link = f"https://t.me/{BOT_USERNAME}?start=ref_{uid}"
         expired_msg = (
             "👑 𝐄𝐗𝐎𝐑𝐀 𝐎𝐓𝐏 𝐁𝐎𝐓\n\n"
             "⏳ 𝐀𝐂𝐂𝐄𝐒𝐒 𝐄𝐗𝐏𝐈𝐑𝐄𝐃\n\n"
             "🔒 𝐘𝐨𝐮𝐫 𝐚𝐜𝐜𝐞𝐬𝐬 𝐡𝐚𝐬 𝐞𝐱𝐩𝐢𝐫𝐞𝐝.\n\n"
             "Your access has expired. Renew your access to continue using the bot services.\n\n"
-            "💎 1 𝐑𝐄𝐅𝐄𝐑 = 1 𝐇𝐎𝐔𝐑 𝐀𝐂𝐂𝐄𝐒𝐒\n\n"
+            "💎 1 𝐑𝐄𝐅𝐄𝐑 = 30 𝐌𝐈𝐍𝐔𝐓𝐄𝐒 𝐀𝐂𝐂𝐄𝐒𝐒\n\n"
             f"🔗 𝐘𝐎𝐔𝐑 𝐑𝐄𝐅𝐄𝐑𝐑𝐀𝐋 𝐋𝐈𝐍𝐊 :\n{ref_link}\n\n"
             "📢 Share this link with your friends to get access!\n⚡"
         )
@@ -1302,7 +1310,7 @@ async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     ref_msg = (
                         "🎉 𝐍𝐄𝐖 𝐑𝐄𝐅𝐄𝐑𝐑𝐀𝐋\n\n"
                         f"👤 @{username}\n"
-                        "⏳ +𝟎.𝟑 𝐇𝐎𝐔𝐑𝐒\n"
+                        f"⏳ +{REFERRAL_MINUTES} 𝐌𝐈𝐍𝐔𝐓𝐄𝐒\n"
                         f"📊 𝐀𝐂𝐂𝐄𝐒𝐒 : {res.get('referrer_remaining', 'N/A')}\n⚡"
                     )
                     await send_blockquote(context.bot, referrer_id, ref_msg)
@@ -1311,13 +1319,6 @@ async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     if not await require_access_or_send(update, context, chat_id=chat_id):
         return
-
-    claimed = claim_new_user_trial(uid)
-    if claimed and uid not in ADMIN_IDS:
-        await send_blockquote(
-            context.bot, chat_id,
-            "🎁 𝐅𝐑𝐄𝐄 𝐓𝐑𝐈𝐀𝐋 𝐀𝐂𝐓𝐈𝐕𝐀𝐓𝐄𝐃\n\n"
-            "⏳ 𝟓 𝐌𝐢𝐧𝐮𝐭𝐞𝐬 𝐅𝐫𝐞𝐞 𝐀𝐜𝐜𝐞𝐬𝐬\n⚡")
 
     await send_blockquote(
         context.bot, chat_id,
@@ -1353,6 +1354,8 @@ async def force_verify_callback(update: Update, context: ContextTypes.DEFAULT_TY
                 context.bot, chat_id,
                 f"🔐 𝐕𝐄𝐑𝐈𝐅𝐘 𝐂𝐀𝐏𝐓𝐂𝐇𝐀\n\n𝐒𝐨𝐥𝐯𝐞: {q_text} = ?\n⚡")
         else:
+            if not await require_access_or_send(update, context, chat_id=chat_id):
+                return
             await send_blockquote(
                 context.bot, chat_id,
                 welcome_text(uid, first_name),
@@ -1397,13 +1400,6 @@ async def captcha_input(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     if not await require_access_or_send(update, context, chat_id=chat_id):
         return
-
-    claimed = claim_new_user_trial(uid)
-    if claimed and uid not in ADMIN_IDS:
-        await send_blockquote(
-            context.bot, chat_id,
-            "🎁 𝐅𝐑𝐄𝐄 𝐓𝐑𝐈𝐀𝐋 𝐀𝐂𝐓𝐈𝐕𝐀𝐓𝐄𝐃\n\n"
-            "⏳ 𝟓 𝐌𝐢𝐧𝐮𝐭𝐞𝐬 𝐅𝐫𝐞𝐞 𝐀𝐜𝐜𝐞𝐬𝐬\n⚡")
 
     await send_blockquote(
         context.bot, chat_id,
@@ -1654,36 +1650,40 @@ async def my_devices_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
     chat_id = q.message.chat_id
     await q.answer("Loading devices...")
     logger.info("[MY DEVICES] clicked by %s", uid)
+    try:
+        if not await require_access_or_send(update, context, chat_id=chat_id):
+            return
 
-    if not await require_access_or_send(update, context, chat_id=chat_id):
-        return
-
-    touch_sms_monitor(uid)
-    sess = await _ensure_session(uid)
-    devs = _all_valid_devices()
-    if not devs:
-        await refresh_global_device_cache()
+        touch_sms_monitor(uid)
+        sess = await _ensure_session(uid)
         devs = _all_valid_devices()
-    if not devs and global_fb_list:
-        devs = await fetch_devices_all_firebases(
-            global_fb_list, only_online=True, only_otp_active=True)
-        if devs:
-            global_device_cache["devices"] = devs
-            _save_global_device_cache(global_device_cache)
+        if not devs:
+            await refresh_global_device_cache()
+            devs = _all_valid_devices()
 
-    if not devs:
+        if not devs:
+            online_total = int(global_device_cache.get("online_count", 0) or 0)
+            offline_total = int(global_device_cache.get("offline_count", 0) or 0)
+            await send_blockquote(
+                context.bot, chat_id,
+                "⚠️ 𝐍𝐎 𝐎𝐍𝐋𝐈𝐍𝐄 𝐃𝐄𝐕𝐈𝐂𝐄𝐒\n\n"
+                f"🟢 𝐎𝐍𝐋𝐈𝐍𝐄 : {online_total}\n"
+                f"🔴 𝐎𝐅𝐅𝐋𝐈𝐍𝐄 : {offline_total}\n"
+                f"🔥 𝐅𝐈𝐑𝐄𝐁𝐀𝐒𝐄𝐒 : {len(global_fb_list)}\n\n"
+                "Koi OTP-active device nahi mila.\n⚡")
+            return
+
+        keys = list(devs.keys())
+        sess["devices"] = devs
+        sess["device_list"] = keys
+        sess["page"] = 0
+        text, kb = _build_device_list_ui(keys, devs, 0)
+        await send_blockquote(context.bot, chat_id, text, reply_markup=kb)
+    except Exception as exc:
+        logger.error("my_devices error: %s", exc)
         await send_blockquote(
             context.bot, chat_id,
-            "⚠️ 𝐍𝐎 𝐎𝐍𝐋𝐈𝐍𝐄 𝐃𝐄𝐕𝐈𝐂𝐄𝐒\n\n"
-            "Koi OTP-active device nahi mila.\n⚡")
-        return
-
-    keys = list(devs.keys())
-    sess["devices"] = devs
-    sess["device_list"] = keys
-    sess["page"] = 0
-    text, kb = _build_device_list_ui(keys, devs, 0)
-    await send_blockquote(context.bot, chat_id, text, reply_markup=kb)
+            f"❌ 𝐃𝐄𝐕𝐈𝐂𝐄 𝐋𝐎𝐀𝐃 𝐄𝐑𝐑𝐎𝐑\n\n{html_escape(str(exc)[:120])}\n⚡")
 
 
 async def devices_page_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -1713,21 +1713,32 @@ async def dev_refresh_callback(update: Update, context: ContextTypes.DEFAULT_TYP
     uid = q.from_user.id
     chat_id = q.message.chat_id
     await q.answer("Refreshing...")
-    if not await require_access_or_send(update, context, chat_id=chat_id):
-        return
-    touch_sms_monitor(uid)
-    await refresh_global_device_cache()
-    sess = await _ensure_session(uid)
-    devs = _all_valid_devices()
-    sess["devices"] = devs
-    sess["device_list"] = list(devs.keys())
-    sess["page"] = 0
-    if not devs:
-        await send_blockquote(context.bot, chat_id,
-            "⚠️ 𝐍𝐎 𝐎𝐍𝐋𝐈𝐍𝐄 𝐃𝐄𝐕𝐈𝐂𝐄𝐒\n⚡")
-        return
-    text, kb = _build_device_list_ui(sess["device_list"], devs, 0)
-    await send_blockquote(context.bot, chat_id, text, reply_markup=kb)
+    try:
+        if not await require_access_or_send(update, context, chat_id=chat_id):
+            return
+        touch_sms_monitor(uid)
+        await refresh_global_device_cache()
+        sess = await _ensure_session(uid)
+        devs = _all_valid_devices()
+        sess["devices"] = devs
+        sess["device_list"] = list(devs.keys())
+        sess["page"] = 0
+        if not devs:
+            online_total = int(global_device_cache.get("online_count", 0) or 0)
+            offline_total = int(global_device_cache.get("offline_count", 0) or 0)
+            await send_blockquote(
+                context.bot, chat_id,
+                "⚠️ 𝐍𝐎 𝐎𝐍𝐋𝐈𝐍𝐄 𝐃𝐄𝐕𝐈𝐂𝐄𝐒\n\n"
+                f"🟢 𝐎𝐍𝐋𝐈𝐍𝐄 : {online_total}\n"
+                f"🔴 𝐎𝐅𝐅𝐋𝐈𝐍𝐄 : {offline_total}\n⚡")
+            return
+        text, kb = _build_device_list_ui(sess["device_list"], devs, 0)
+        await send_blockquote(context.bot, chat_id, text, reply_markup=kb)
+    except Exception as exc:
+        logger.error("dev_refresh error: %s", exc)
+        await send_blockquote(
+            context.bot, chat_id,
+            f"❌ 𝐑𝐄𝐅𝐑𝐄𝐒𝐇 𝐄𝐑𝐑𝐎𝐑\n\n{html_escape(str(exc)[:120])}\n⚡")
 
 
 async def devpick_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -1775,8 +1786,11 @@ async def _show_device_panel(context, uid: int, chat_id: int,
     tag = info.get("fb_tag", "?")
     raw = info.get("raw") or {}
     battery = _get_raw_attr(raw, ("battery", "batteryLevel", "battery_level", "bat"))
-    if isinstance(battery, (int, float)):
-        battery = f"{int(battery)}%"
+    if battery and battery != "—":
+        try:
+            battery = f"{int(float(battery))}%"
+        except (TypeError, ValueError):
+            pass
     network = _get_raw_attr(raw, ("network", "operator", "carrier", "simOperator"))
     android = _get_raw_attr(raw, ("android", "androidVersion", "os", "sdk", "version"))
 
@@ -1887,7 +1901,7 @@ async def new_or_next_number(update: Update, context: ContextTypes.DEFAULT_TYPE)
 
 
 # ============================================================
-# REFER / PROFILE / PING / BUY
+# REFER / PROFILE / BUY
 # ============================================================
 async def refer_earn_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query
@@ -1901,12 +1915,13 @@ async def refer_earn_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
     support = BOT_SETTINGS.get("support_username", "ExoraSupport").lstrip("@")
     text = (
         "🎁 𝐑𝐄𝐅𝐄𝐑 & 𝐄𝐀𝐑𝐍\n\n"
-        "1 𝐑𝐄𝐅𝐄𝐑 = 0.3 𝐇𝐎𝐔𝐑𝐒\n"
+        "1 𝐑𝐄𝐅𝐄𝐑 = 30 𝐌𝐈𝐍𝐔𝐓𝐄𝐒\n"
         f"𝐂𝐔𝐑𝐑𝐄𝐍𝐓 𝐑𝐄𝐅𝐄𝐑𝐑𝐀𝐋𝐒 : {count}\n\n"
-        "𝐋𝐢𝐧𝐤 𝐧𝐢𝐜𝐡𝐞 𝐬𝐞 𝐜𝐨𝐩𝐲 𝐤𝐚𝐫𝐨:\n⚡"
+        "🔗 𝐘𝐎𝐔𝐑 𝐋𝐈𝐍𝐊 (𝐭𝐚𝐩 𝐭𝐨 𝐜𝐨𝐩𝐲) :\n"
+        f"<code>{ref_link}</code>\n⚡"
     )
     kb = InlineKeyboardMarkup([
-        [styled_button("📋 COPY LINK", f"copy_reflink:{ref_link}", "success")],
+        [styled_button("📋 COPY LINK", "copy_reflink", "success")],
         [InlineKeyboardButton("⬆️ SHARE WITH FRIENDS", url=share_url)],
         [InlineKeyboardButton(f"CONTACT @{support}", url=f"https://t.me/{support}")],
         [styled_button("↩ BACK", "back_main", "danger")],
@@ -1916,14 +1931,9 @@ async def refer_earn_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
 
 async def copy_reflink_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query
+    # Telegram bots clipboard access nahi kar sakte — link message me <code> me hai
+    # (tap karke copy hota hai). Button sirf confirmation toast deta hai.
     await q.answer("✅ Link copied!", show_alert=False)
-    link = q.data.split(":", 1)[1]
-    try:
-        await context.bot.send_message(
-            chat_id=q.from_user.id,
-            text=f"<code>{link}</code>", parse_mode="HTML")
-    except Exception:
-        pass
 
 
 async def profile_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -1949,18 +1959,6 @@ async def profile_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         [styled_button("↩ BACK", "back_main", "danger")],
     ])
     await send_blockquote(context.bot, chat_id, text, reply_markup=kb)
-
-
-async def ping_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    q = update.callback_query
-    await q.answer()
-    chat_id = q.message.chat_id
-    await send_blockquote(
-        context.bot, chat_id,
-        "📡 𝐏𝐎𝐍𝐆!\n\n𝐁𝐨𝐭 𝐨𝐧𝐥𝐢𝐧𝐞 𝐡𝐚𝐢.\n⚡",
-        reply_markup=InlineKeyboardMarkup([
-            [styled_button("↩ BACK", "back_main", "danger")],
-        ]))
 
 
 async def buy_access_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -2073,6 +2071,7 @@ async def handle_payment_photo(update: Update, context: ContextTypes.DEFAULT_TYP
         if (o.get("telegram_id") == uid and o.get("plan_key") == plan_key
                 and o.get("status") == "pending"):
             order_id = oid
+            break
     if not order_id:
         order_id = "REQ" + str(int(time.time() * 1000))
         PAYMENTS_DB[order_id] = {
@@ -2126,7 +2125,6 @@ async def handle_payment_photo(update: Update, context: ContextTypes.DEFAULT_TYP
 # ============================================================
 async def payment_decision_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query
-    await q.answer()
     uid = q.from_user.id
     if uid not in ADMIN_IDS:
         await q.answer("Admin only.", show_alert=True)
@@ -2139,6 +2137,7 @@ async def payment_decision_callback(update: Update, context: ContextTypes.DEFAUL
     if order.get("status") != "pending":
         await q.answer(f"Already {order.get('status')}.", show_alert=True)
         return
+    await q.answer()
 
     target = order["telegram_id"]
     hours = int(order.get("hours", 0))
@@ -2273,10 +2272,10 @@ def admin_panel_kb() -> InlineKeyboardMarkup:
 
 async def admin_panel_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query
-    await q.answer()
     if q.from_user.id not in ADMIN_IDS:
         await q.answer("Admin only.", show_alert=True)
         return
+    await q.answer()
     await send_blockquote(
         context.bot, q.message.chat_id,
         "👑 𝐀𝐃𝐌𝐈𝐍 𝐏𝐀𝐍𝐄𝐋\n\n𝐒𝐞𝐥𝐞𝐜𝐭 𝐚𝐧 𝐚𝐜𝐭𝐢𝐨𝐧:",
@@ -2287,10 +2286,10 @@ async def admin_generic_callback(update: Update, context: ContextTypes.DEFAULT_T
     q = update.callback_query
     uid = q.from_user.id
     chat_id = q.message.chat_id
-    await q.answer()
     if uid not in ADMIN_IDS:
         await q.answer("Admin only.", show_alert=True)
         return
+    await q.answer()
     data = q.data
 
     if data == "adm_toggle_maint":
@@ -2424,8 +2423,9 @@ async def admin_generic_callback(update: Update, context: ContextTypes.DEFAULT_T
         lines = ["🔗 𝐅𝐎𝐑𝐂𝐄-𝐉𝐎𝐈𝐍 𝐂𝐇𝐀𝐍𝐍𝐄𝐋𝐒\n"]
         rows = []
         for i, ch in enumerate(REQUIRED_CHANNELS):
-            lines.append(f"{i+1}. {ch.get('label', ch['id'])}")
-            rows.append([styled_button(f"🗑 REMOVE {ch.get('label', ch['id'])}[:30]",
+            ch_label = str(ch.get('label', ch['id']))
+            lines.append(f"{i+1}. {ch_label}")
+            rows.append([styled_button(f"🗑 REMOVE {ch_label[:30]}",
                                        f"adm_ch_del:{i}", "danger")])
         rows.append([styled_button("➕ ADD CHANNEL", "adm_ch_add", "success")])
         rows.append([styled_button("↩ BACK", "admin_panel", "danger")])
@@ -2975,14 +2975,11 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if data == "refer_earn":
         await refer_earn_callback(update, context)
         return
-    if data.startswith("copy_reflink:"):
+    if data == "copy_reflink":
         await copy_reflink_callback(update, context)
         return
     if data == "profile":
         await profile_callback(update, context)
-        return
-    if data == "ping":
-        await ping_callback(update, context)
         return
     if data == "buy_access":
         await buy_access_callback(update, context)
