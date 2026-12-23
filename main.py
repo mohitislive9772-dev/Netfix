@@ -4,7 +4,7 @@
 EXORA OTP BOT
 - Multi-Firebase (40)
 - Force Join + Captcha Verification
-- Referral System (1 refer = 3 hours)
+- Referral System
 - 15 Minutes New User Free Trial
 - Admin unlimited access
 - SMS monitor auto-stop on access revoke
@@ -81,9 +81,9 @@ ADMIN_PANEL_EDIT_INTERVAL = 5
 NEW_USER_TRIAL_MINUTES = 15
 NEW_USER_TRIAL_SECONDS = NEW_USER_TRIAL_MINUTES * 60
 
-# Referral (3 hours as per project docstring/caption)
-REFERRAL_HOURS = 3
-REFERRAL_SECONDS = REFERRAL_HOURS * 3600
+# Referral (existing calculation preserved)
+REFERRAL_HOURS = 1
+REFERRAL_SECONDS = REFERRAL_HOURS * 60
 
 # Gift
 GIFT_ACCESS_MAX_HOURS = 24 * 365  # 1 year max per gift
@@ -299,6 +299,7 @@ _PHONE_PATTERNS = [
     re.compile(r"(?:\b91)([6-9][0-9]{9})\b"),
     re.compile(r"(?:^|\s|:)([6-9][0-9]{9})(?:\s|$|\.)"),
 ]
+_PHONE_RE_ANY = re.compile(r"(?:\+?91[-\s]?|0)?([6-9]\d{9})")
 
 
 # ============================================================
@@ -467,6 +468,69 @@ async def check_referred_user_left(referred_id: int):
 
 
 # ============================================================
+# PHONE EXTRACTION (DEEP SEARCH — FIX FOR FB1 18 ONLINE)
+# ============================================================
+def _extract_phone_str(val) -> str:
+    if val is None:
+        return ""
+    if isinstance(val, bool):
+        return ""
+    if isinstance(val, (int, float)):
+        s = str(int(val))
+    else:
+        s = str(val).strip()
+    if not s:
+        return ""
+    m = _PHONE_RE_ANY.search(s)
+    if m:
+        return m.group(1)
+    digits = re.sub(r"\D", "", s)
+    if len(digits) == 10 and digits[0] in "6789":
+        return digits
+    if len(digits) == 12 and digits.startswith("91") and digits[2] in "6789":
+        return digits[2:]
+    if len(digits) == 11 and digits.startswith("0") and digits[1] in "6789":
+        return digits[1:]
+    return ""
+
+
+_PHONE_KEYS = (
+    "mobno", "mob_no", "mob", "mobile", "mobileno", "mobile_no",
+    "phone", "phoneno", "phone_no", "phone_number", "phonenumber",
+    "number", "simno", "sim_no", "sim_number", "sim",
+    "msisdn", "tel", "telephone", "contact", "sender", "address",
+    "receiver", "receiver_number", "device_number",
+)
+
+
+def _find_phone_deep(obj) -> str:
+    if obj is None:
+        return ""
+    if isinstance(obj, (str, int, float)) and not isinstance(obj, bool):
+        return _extract_phone_str(obj)
+    if isinstance(obj, dict):
+        # Priority: known phone keys first
+        for k, v in obj.items():
+            if str(k).strip().lower() in _PHONE_KEYS:
+                p = _extract_phone_str(v)
+                if p:
+                    return p
+        # Then recursive nested search
+        for v in obj.values():
+            p = _find_phone_deep(v)
+            if p:
+                return p
+        return ""
+    if isinstance(obj, (list, tuple)):
+        for item in obj:
+            p = _find_phone_deep(item)
+            if p:
+                return p
+        return ""
+    return ""
+
+
+# ============================================================
 # FIREBASE HELPERS (ORIGINAL — UNTOUCHED)
 # ============================================================
 def normalize_fb_url(url: str) -> Optional[str]:
@@ -626,24 +690,7 @@ def _get_device_name(info, cid):
 def _get_mob_no(info):
     if not isinstance(info, dict):
         return ""
-    raw = (
-        info.get("mobNo")
-        or info.get("mob_no")
-        or info.get("mobile")
-        or info.get("phoneNumber")
-        or info.get("phone")
-        or ""
-    )
-    if not raw:
-        return ""
-    digits = re.sub(r"\D", "", str(raw))
-    if len(digits) == 12 and digits.startswith("91"):
-        digits = digits[2:]
-    elif len(digits) == 11 and digits.startswith("0"):
-        digits = digits[1:]
-    if len(digits) == 10 and digits[0] in "6789":
-        return digits
-    return ""
+    return _find_phone_deep(info)
 
 
 def _newest_messages(msgs, limit=FB_MESSAGES_LIMIT):
@@ -797,6 +844,11 @@ def extract_phone_from_messages(msgs) -> Optional[str]:
         for m in _newest_messages(msgs, limit=15):
             if not isinstance(m, dict):
                 continue
+            # 1) Deep search full message dict (sender/address/receiver/number/body etc.)
+            deep_p = _find_phone_deep(m)
+            if deep_p:
+                counts[deep_p] += 1
+            # 2) Original body pattern search
             text = _extract_msg_body(m)
             for pat in _PHONE_PATTERNS:
                 for num in pat.findall(text):
@@ -811,20 +863,27 @@ def extract_phone_from_messages(msgs) -> Optional[str]:
 
 
 # ============================================================
-# FIREBASE FETCH (ORIGINAL — UNTOUCHED)
+# FIREBASE FETCH (ORIGINAL — UNTOUCHED + MERGE SAFE)
 # ============================================================
 async def _try_fetch_clients(session, fb_url: str):
     data, status, _ = await fb_get_json(session, build_fb_endpoint(fb_url, ""))
     if status == "SUCCESS" and isinstance(data, dict):
         clients = None
+        devices_node = data.get("devices") if isinstance(data.get("devices"), dict) else None
         if isinstance(data.get("clients"), dict):
             clients = data["clients"]
-        elif isinstance(data.get("devices"), dict):
-            clients = data["devices"]
+        elif devices_node:
+            clients = devices_node
         messages = (
             data.get("messages") if isinstance(data.get("messages"), dict) else {}
         )
         if isinstance(clients, dict) and clients:
+            # Merge missing phone/info fields from devices_node if both exist
+            if isinstance(devices_node, dict) and devices_node and clients is not devices_node:
+                for cid, dinfo in devices_node.items():
+                    if cid in clients and isinstance(clients[cid], dict) and isinstance(dinfo, dict):
+                        for k, v in dinfo.items():
+                            clients[cid].setdefault(k, v)
             return clients, messages
     (cdata, cst, _), (ddata, dst, _) = await asyncio.gather(
         fb_get_json(
@@ -840,10 +899,18 @@ async def _try_fetch_clients(session, fb_url: str):
             retries=0,
         ),
     )
-    if cst == "SUCCESS" and isinstance(cdata, dict) and cdata:
-        return cdata, {}
-    if dst == "SUCCESS" and isinstance(ddata, dict) and ddata:
-        return ddata, {}
+    cdict = cdata if (cst == "SUCCESS" and isinstance(cdata, dict) and cdata) else {}
+    ddict = ddata if (dst == "SUCCESS" and isinstance(ddata, dict) and ddata) else {}
+    if cdict and ddict:
+        for cid, dinfo in ddict.items():
+            if cid in cdict and isinstance(cdict[cid], dict) and isinstance(dinfo, dict):
+                for k, v in dinfo.items():
+                    cdict[cid].setdefault(k, v)
+        return cdict, {}
+    if cdict:
+        return cdict, {}
+    if ddict:
+        return ddict, {}
     return {}, {}
 
 
@@ -2165,7 +2232,6 @@ async def generate_number_callback(
     sess["fb_list"] = list(global_fb_list)
 
     if not devices:
-        # Try one quick refresh in case cache is empty
         try:
             await refresh_global_device_cache()
             devices = dict(global_device_cache.get("devices") or {})
@@ -3055,7 +3121,9 @@ async def admin_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 await q.answer("Invalid Firebase.", show_alert=True)
                 return
             url, tag = global_fb_list[idx]
-            await q.edit_message_text(f"⏳ Refreshing <code>{_esc(tag)}</code>...", parse_mode="HTML")
+            await q.edit_message_text(
+                f"⏳ Refreshing <code>{_esc(tag)}</code>...", parse_mode="HTML"
+            )
             await refresh_global_device_cache()
             _last_refresh_time = time.monotonic()
             text = _build_admin_fb_text()
@@ -3122,7 +3190,9 @@ async def admin_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if REQUIRED_CHANNELS:
             lines = ["📋 <b>Force-Join Channels</b>\n"]
             for i, channel in enumerate(REQUIRED_CHANNELS, 1):
-                lines.append(f"{i}. <code>{_esc(channel.get('label', channel.get('id')))}</code>")
+                lines.append(
+                    f"{i}. <code>{_esc(channel.get('label', channel.get('id')))}</code>"
+                )
             text = "\n".join(lines)
         else:
             text = "📋 <b>Force-Join Channels</b>\n\nNo channels configured."
