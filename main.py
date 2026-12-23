@@ -69,15 +69,15 @@ SMS_MONITOR_DURATION = 300
 SMS_MONITOR_IDLE_TIMEOUT = 600
 ADMIN_PANEL_EDIT_INTERVAL = 5
 
-# New user free trial
+# New user free trial (only genuinely new users)
 NEW_USER_TRIAL_MINUTES = 15
 NEW_USER_TRIAL_SECONDS = NEW_USER_TRIAL_MINUTES * 60
 
-# Referral (1 refer = 1 hour = 3600s)
+# Referral: 1 refer = 1 hour = 3600s
 REFERRAL_HOURS = 1
 REFERRAL_SECONDS = REFERRAL_HOURS * 3600
 
-# Gift
+# Gift max
 GIFT_ACCESS_MAX_HOURS = 24 * 365
 
 # Files
@@ -91,6 +91,7 @@ GLOBAL_DEVICE_CACHE_FILE = os.getenv(
 REFERRAL_DB_FILE = os.getenv("REFERRAL_DB_FILE", "referrals.json")
 OTP_GROUP_FILE = os.getenv("OTP_GROUP_FILE", "otp_group.json")
 SETTINGS_FILE = os.getenv("SETTINGS_FILE", "bot_settings.json")
+TRIAL_MIGRATION_FILE = os.getenv("TRIAL_MIGRATION_FILE", "trial_migration.json")
 
 ACCESS_CHECK_INTERVAL = 30
 ADMIN_DEVICE_REFRESH_INTERVAL = 180
@@ -102,6 +103,19 @@ DEFAULT_CHANNELS = [
         "url": "https://t.me/EXOR_PANEL",
     },
 ]
+
+
+# ============================================================
+# ATOMIC FILE SAVE HELPER
+# ============================================================
+def _atomic_json_save(path: str, data):
+    try:
+        tmp = f"{path}.tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(data, fh, ensure_ascii=False, indent=2)
+        os.replace(tmp, path)
+    except OSError as exc:
+        logger.warning("could not save %s: %s", path, exc)
 
 
 # ============================================================
@@ -123,11 +137,7 @@ def _load_required_channels():
 
 
 def _save_required_channels():
-    try:
-        with open(FORCE_JOIN_FILE, "w", encoding="utf-8") as fh:
-            json.dump(REQUIRED_CHANNELS, fh, ensure_ascii=False, indent=2)
-    except OSError as exc:
-        logger.warning("could not save force-join channels: %s", exc)
+    _atomic_json_save(FORCE_JOIN_FILE, REQUIRED_CHANNELS)
 
 
 def _load_user_ids():
@@ -140,11 +150,7 @@ def _load_user_ids():
 
 
 def _save_user_ids():
-    try:
-        with open(USER_IDS_FILE, "w", encoding="utf-8") as fh:
-            json.dump(sorted(known_users), fh)
-    except OSError as exc:
-        logger.warning("could not save user ids: %s", exc)
+    _atomic_json_save(USER_IDS_FILE, sorted(known_users))
 
 
 def _load_maintenance_mode() -> bool:
@@ -161,11 +167,7 @@ def _load_maintenance_mode() -> bool:
 
 
 def _save_maintenance_mode():
-    try:
-        with open(MAINTENANCE_FILE, "w", encoding="utf-8") as fh:
-            json.dump({"enabled": maintenance_mode}, fh)
-    except OSError as exc:
-        logger.warning("could not save maintenance mode: %s", exc)
+    _atomic_json_save(MAINTENANCE_FILE, {"enabled": maintenance_mode})
 
 
 def _load_otp_group() -> Optional[str]:
@@ -180,13 +182,7 @@ def _load_otp_group() -> Optional[str]:
 
 
 def _save_otp_group():
-    try:
-        with open(OTP_GROUP_FILE, "w", encoding="utf-8") as fh:
-            json.dump(
-                {"group_id": otp_group_id or ""}, fh, ensure_ascii=False, indent=2
-            )
-    except OSError as exc:
-        logger.warning("could not save otp group: %s", exc)
+    _atomic_json_save(OTP_GROUP_FILE, {"group_id": otp_group_id or ""})
 
 
 def _load_bot_settings() -> dict:
@@ -202,11 +198,7 @@ def _load_bot_settings() -> dict:
 
 
 def _save_bot_settings():
-    try:
-        with open(SETTINGS_FILE, "w", encoding="utf-8") as fh:
-            json.dump(bot_settings, fh, ensure_ascii=False, indent=2)
-    except OSError as exc:
-        logger.warning("could not save bot settings: %s", exc)
+    _atomic_json_save(SETTINGS_FILE, bot_settings)
 
 
 def _load_global_firebases():
@@ -230,12 +222,8 @@ def _load_global_firebases():
 
 
 def _save_global_firebases():
-    try:
-        payload = [{"url": url, "tag": tag} for url, tag in global_fb_list]
-        with open(GLOBAL_FB_FILE, "w", encoding="utf-8") as fh:
-            json.dump(payload, fh, ensure_ascii=False, indent=2)
-    except OSError as exc:
-        logger.warning("could not save global firebases: %s", exc)
+    payload = [{"url": url, "tag": tag} for url, tag in global_fb_list]
+    _atomic_json_save(GLOBAL_FB_FILE, payload)
 
 
 def _retag_global_firebases():
@@ -257,7 +245,6 @@ _last_refresh_time: float = time.monotonic()
 
 known_users = _load_user_ids()
 user_access_state: Dict[int, bool] = {}
-
 _referral_lock = asyncio.Lock()
 
 
@@ -273,20 +260,75 @@ def _load_referral_db() -> Dict[str, dict]:
 
 
 def _save_referral_db():
-    try:
-        with open(REFERRAL_DB_FILE, "w", encoding="utf-8") as fh:
-            json.dump(REFERRAL_DB, fh, ensure_ascii=False, indent=2)
-    except OSError as exc:
-        logger.warning("could not save referral db: %s", exc)
+    _atomic_json_save(REFERRAL_DB_FILE, REFERRAL_DB)
 
 
 REFERRAL_DB: Dict[str, dict] = _load_referral_db()
+
+
+# ============================================================
+# ONE-TIME DB MIGRATION (FIX EXPIRED USERS GETTING FREE TRIAL)
+# ============================================================
+def _migrate_trial_database():
+    try:
+        if os.path.exists(TRIAL_MIGRATION_FILE):
+            return
+    except Exception:
+        pass
+
+    changed = False
+
+    for uid_int in list(known_users):
+        suid = str(uid_int)
+        if suid not in REFERRAL_DB:
+            REFERRAL_DB[suid] = {
+                "access_expires_at": 0.0,
+                "referrals": [],
+                "referred_by": None,
+                "referral_count": 0,
+                "expired_notified": False,
+                "new_trial_used": True,
+                "ever_had_access": True,
+            }
+            changed = True
+        else:
+            rec = REFERRAL_DB[suid]
+            if not isinstance(rec, dict):
+                continue
+            if not rec.get("new_trial_used"):
+                rec["new_trial_used"] = True
+                changed = True
+            if not rec.get("ever_had_access"):
+                rec["ever_had_access"] = True
+                changed = True
+
+    for suid, rec in list(REFERRAL_DB.items()):
+        if not isinstance(rec, dict):
+            continue
+        if not rec.get("new_trial_used"):
+            rec["new_trial_used"] = True
+            changed = True
+        if "ever_had_access" not in rec:
+            rec["ever_had_access"] = True
+            changed = True
+        if rec.get("access_expires_at", 0.0) > 0:
+            rec["ever_had_access"] = True
+        rec.setdefault("referrals", [])
+        rec.setdefault("referral_count", len(rec.get("referrals", [])))
+
+    if changed:
+        _save_referral_db()
+
+    _atomic_json_save(TRIAL_MIGRATION_FILE, {"migrated": True, "time": time.time()})
+
+
+_migrate_trial_database()
 
 _PHONE_RE_ANY = re.compile(r"(?:\+?91[-\s]?|0)?([6-9]\d{9})")
 
 
 # ============================================================
-# FAKE NUMBER VALIDATION & DEDUP
+# FAKE NUMBER VALIDATION & PHONE EXTRACTION
 # ============================================================
 def _is_valid_phone(digits: str) -> bool:
     if not digits or not isinstance(digits, str):
@@ -383,15 +425,17 @@ def _find_phone_deep(obj) -> str:
 
 
 def extract_phone_from_messages(msgs) -> Optional[str]:
-    # Fake/promo numbers se bachne ke liye SMS body se extraction disabled
     return None
 
 
 # ============================================================
-# REFERRAL HELPERS
+# REFERRAL & ACCESS DB HELPERS
 # ============================================================
-def _ensure_user_record(user_id: int) -> dict:
+def _ensure_user_record(user_id: int, is_new_user: Optional[bool] = None) -> dict:
     uid = str(user_id)
+    if is_new_user is None:
+        is_new_user = (user_id not in known_users) and (uid not in REFERRAL_DB)
+
     if uid not in REFERRAL_DB:
         REFERRAL_DB[uid] = {
             "access_expires_at": 0.0,
@@ -399,7 +443,8 @@ def _ensure_user_record(user_id: int) -> dict:
             "referred_by": None,
             "referral_count": 0,
             "expired_notified": False,
-            "new_trial_used": False,
+            "new_trial_used": not is_new_user,
+            "ever_had_access": not is_new_user,
         }
     else:
         rec = REFERRAL_DB[uid]
@@ -408,14 +453,23 @@ def _ensure_user_record(user_id: int) -> dict:
         rec.setdefault("referred_by", None)
         rec.setdefault("referral_count", len(rec.get("referrals", [])))
         rec.setdefault("expired_notified", False)
-        rec.setdefault("new_trial_used", False)
+        if "new_trial_used" not in rec:
+            rec["new_trial_used"] = True
+        if "ever_had_access" not in rec:
+            rec["ever_had_access"] = bool(
+                rec.get("access_expires_at", 0.0) > 0
+                or rec.get("referral_count", 0) > 0
+                or user_id in known_users
+            )
+        if rec.get("access_expires_at", 0.0) > 0:
+            rec["ever_had_access"] = True
     return REFERRAL_DB[uid]
 
 
 def get_remaining_seconds(user_id: int) -> float:
     if user_id in ADMIN_IDS:
         return float("inf")
-    rec = _ensure_user_record(user_id)
+    rec = _ensure_user_record(user_id, is_new_user=False)
     return max(0.0, rec.get("access_expires_at", 0.0) - time.time())
 
 
@@ -454,7 +508,7 @@ def format_remaining_time(user_id: int) -> str:
 
 
 def grant_access(user_id: int, seconds: int):
-    rec = _ensure_user_record(user_id)
+    rec = _ensure_user_record(user_id, is_new_user=False)
     now = time.time()
     current = rec.get("access_expires_at", 0.0)
     if current < now:
@@ -462,11 +516,13 @@ def grant_access(user_id: int, seconds: int):
     else:
         rec["access_expires_at"] = current + seconds
     rec["expired_notified"] = False
+    rec["new_trial_used"] = True
+    rec["ever_had_access"] = True
     _save_referral_db()
 
 
 def revoke_access(user_id: int):
-    rec = _ensure_user_record(user_id)
+    rec = _ensure_user_record(user_id, is_new_user=False)
     rec["access_expires_at"] = 0.0
     rec["expired_notified"] = False
     _save_referral_db()
@@ -475,10 +531,20 @@ def revoke_access(user_id: int):
 def claim_new_user_trial(user_id: int) -> bool:
     if user_id in ADMIN_IDS:
         return False
-    rec = _ensure_user_record(user_id)
-    if rec.get("new_trial_used"):
+    rec = _ensure_user_record(user_id, is_new_user=False)
+
+    if (
+        rec.get("new_trial_used")
+        or rec.get("ever_had_access")
+        or rec.get("access_expires_at", 0.0) > 0
+    ):
+        rec["new_trial_used"] = True
+        rec["ever_had_access"] = True
+        _save_referral_db()
         return False
+
     rec["new_trial_used"] = True
+    rec["ever_had_access"] = True
     grant_access(user_id, NEW_USER_TRIAL_SECONDS)
     return True
 
@@ -491,8 +557,8 @@ async def process_referral(referrer_id: int, referred_id: int) -> dict:
             return {"success": False, "reason": "admin_referrer"}
         if str(referrer_id) not in REFERRAL_DB:
             return {"success": False, "reason": "invalid_referrer"}
-        ref_rec = _ensure_user_record(referrer_id)
-        new_rec = _ensure_user_record(referred_id)
+        ref_rec = _ensure_user_record(referrer_id, is_new_user=False)
+        new_rec = _ensure_user_record(referred_id, is_new_user=False)
         if new_rec.get("referred_by") is not None:
             return {"success": False, "reason": "already_referred"}
         if referred_id in ref_rec.get("referrals", []):
@@ -504,9 +570,12 @@ async def process_referral(referrer_id: int, referred_id: int) -> dict:
         else:
             ref_rec["access_expires_at"] = current_expiry + REFERRAL_SECONDS
         ref_rec["expired_notified"] = False
+        ref_rec["new_trial_used"] = True
+        ref_rec["ever_had_access"] = True
         ref_rec.setdefault("referrals", []).append(referred_id)
         ref_rec["referral_count"] = len(ref_rec["referrals"])
         new_rec["referred_by"] = referrer_id
+        new_rec["ever_had_access"] = True
         _save_referral_db()
         return {
             "success": True,
@@ -555,25 +624,10 @@ def _load_global_device_cache():
 
 
 def _save_global_device_cache(cache):
-    try:
-        tmp = f"{GLOBAL_DEVICE_CACHE_FILE}.tmp"
-        with open(tmp, "w", encoding="utf-8") as fh:
-            json.dump(cache, fh, ensure_ascii=False)
-        os.replace(tmp, GLOBAL_DEVICE_CACHE_FILE)
-    except OSError as exc:
-        logger.warning("could not save device cache: %s", exc)
+    _atomic_json_save(GLOBAL_DEVICE_CACHE_FILE, cache)
 
 
 global_device_cache = _load_global_device_cache()
-
-
-def fb_host_short(url: str) -> str:
-    try:
-        s = url.replace("https://", "").replace("http://", "")
-        s = s.replace(".firebaseio.com", "").replace(".firebasedatabase.app", "")
-        return s.split(".")[0][:30]
-    except Exception:
-        return url[:30]
 
 
 def build_fb_endpoint(base_url: str, path: str = "", query: str = "") -> str:
@@ -763,7 +817,7 @@ def _extract_msg_time(m: dict, fallback_key: str = "") -> str:
 
 
 # ============================================================
-# OTP EXTRACTION — UNTOUCHED (DO NOT MODIFY)
+# OTP SYSTEM — UNTOUCHED (DO NOT MODIFY)
 # ============================================================
 def _extract_otp(body: str) -> Optional[str]:
     if not body:
@@ -797,15 +851,6 @@ def _otp_short_message(sender: str, body: str) -> str:
             brand = p
             break
     return f"{brand.title()} login code received."
-
-
-def _extract_number(sender: str) -> str:
-    if not sender:
-        return ""
-    digits = re.sub(r"\D", "", sender)
-    if len(digits) >= 10:
-        return digits[-10:]
-    return ""
 
 
 # ============================================================
@@ -899,7 +944,6 @@ async def fetch_devices_from_one(
                 if not only_online and is_online:
                     continue
                 phone = _get_mob_no(info)
-                # SMS body se phone extract band (fake numbers fix)
                 prefixed_id = f"{fb_tag}|{cid}"
                 result[prefixed_id] = {
                     "name": _get_device_name(info, cid),
@@ -1172,7 +1216,7 @@ def build_welcome_caption_joined(first_name: str, user_id: int) -> str:
     else:
         remaining = format_remaining_time(user_id)
 
-    rec = _ensure_user_record(user_id)
+    rec = _ensure_user_record(user_id, is_new_user=False)
     ref_count = rec.get("referral_count", 0)
     status = "Active" if has_access(user_id) else "Expired"
 
@@ -1328,7 +1372,7 @@ async def send_welcome_text(
 
 
 # ============================================================
-# ACCESS MIDDLEWARE (CAPTCHA REMOVED)
+# ACCESS MIDDLEWARE
 # ============================================================
 async def _require_access(
     update: Update, context: ContextTypes.DEFAULT_TYPE, *, edit_target=None
@@ -1496,7 +1540,7 @@ async def force_verify_callback(
 
 
 # ============================================================
-# MAIN MENU (2x2 GRID + ADMIN BUTTON)
+# MAIN MENU
 # ============================================================
 def connect_inline_kb(uid: Optional[int] = None):
     rows = [
@@ -1980,11 +2024,14 @@ async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     first_name = update.effective_user.first_name or "User"
     username = update.effective_user.username or str(uid)
 
+    is_new_user = (uid not in known_users) and (str(uid) not in REFERRAL_DB)
+
     if uid not in known_users:
         known_users.add(uid)
         _save_user_ids()
 
-    _ensure_user_record(uid)
+    _ensure_user_record(uid, is_new_user=is_new_user)
+    _save_referral_db()
 
     if update.message and update.message.text and " " in update.message.text:
         parts = update.message.text.split(maxsplit=1)
@@ -2086,7 +2133,7 @@ async def refer_earn_callback(
         return
     uid = q.from_user.id
     refer_link = f"https://t.me/{BOT_USERNAME}?start=ref_{uid}"
-    rec = _ensure_user_record(uid)
+    rec = _ensure_user_record(uid, is_new_user=False)
     ref_count = rec.get("referral_count", 0)
 
     text = _bold_blockquote(
@@ -2172,7 +2219,7 @@ async def profile_callback(
         return
     uid = q.from_user.id
     first_name = q.from_user.first_name or "User"
-    rec = _ensure_user_record(uid)
+    rec = _ensure_user_record(uid, is_new_user=False)
     ref_count = rec.get("referral_count", 0)
     remaining = (
         "Permanent ♾️" if uid in ADMIN_IDS else format_remaining_time(uid)
@@ -2303,7 +2350,7 @@ async def admin_text_input(update: Update, context: ContextTypes.DEFAULT_TYPE):
             )
             return
         seconds = int(hours * 3600)
-        _ensure_user_record(target_uid)
+        _ensure_user_record(target_uid, is_new_user=False)
         grant_access(target_uid, seconds)
         context.user_data.pop("admin_action", None)
         remaining = format_remaining_time(target_uid)
@@ -2353,7 +2400,7 @@ async def admin_text_input(update: Update, context: ContextTypes.DEFAULT_TYPE):
         context.user_data.pop("admin_action", None)
         sent = failed = 0
         for target_uid in list(known_users):
-            _ensure_user_record(target_uid)
+            _ensure_user_record(target_uid, is_new_user=False)
             grant_access(target_uid, seconds)
             remaining = format_remaining_time(target_uid)
             try:
@@ -2494,6 +2541,23 @@ async def admin_text_input(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def text_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if context.user_data.get("admin_action"):
         await admin_text_input(update, context)
+
+
+async def photo_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    uid = update.effective_user.id
+    action = context.user_data.get("admin_action")
+    if uid not in ADMIN_IDS or action != "admin_set_qr":
+        return
+    if update.message and update.message.photo:
+        file_id = update.message.photo[-1].file_id
+        bot_settings["qr_file_id"] = file_id
+        _save_bot_settings()
+        context.user_data.pop("admin_action", None)
+        await update.message.reply_text(
+            "✅ <b>QR Code Saved!</b>",
+            parse_mode="HTML",
+            reply_markup=admin_panel_kb(),
+        )
 
 
 # ============================================================
@@ -2653,7 +2717,6 @@ async def _sms_monitor_loop(
                 when = _extract_msg_time(m, ts_key).replace(" | ", " • ")
                 otp = _extract_otp(body)
 
-                # ONLY OTP SMS alerts
                 if not otp:
                     seen_fingerprints.add(fp)
                     continue
@@ -2672,7 +2735,6 @@ async def _sms_monitor_loop(
                 ]
                 formatted_alert = _bold_blockquote("\n".join(alert_lines))
 
-                # 1) User chat
                 try:
                     sent_message = await bot.send_message(
                         chat_id=chat_id,
@@ -2690,7 +2752,6 @@ async def _sms_monitor_loop(
                         "[SMS MONITOR] user notify error uid=%s err=%r", uid, e
                     )
 
-                # 2) OTP Group
                 if otp_group_id:
                     try:
                         await bot.send_message(
@@ -3439,6 +3500,9 @@ def main():
     app.add_handler(CommandHandler("start", start_cmd))
     app.add_handler(CommandHandler("admin", admin_cmd))
     app.add_handler(CallbackQueryHandler(callback_router))
+    app.add_handler(
+        MessageHandler(filters.PHOTO, photo_router)
+    )
     app.add_handler(
         MessageHandler(filters.TEXT & ~filters.COMMAND, text_router)
     )
