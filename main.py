@@ -4,9 +4,9 @@
 EXORA OTP BOT — ROYAL GOLD FINAL
 - Sequential message flow (no edit/delete)
 - Strict Force Join + Captcha
-- OTP-active devices only (original logic restored)
+- Only OTP-active devices with valid phone number
 - Device UI (ERA style) + Royal Gold theme
-- 15 min trial, 30 min/refer, 10 min session
+- 15 min trial, 30 min/refer, 10 min session rule
 - Hours-based packages, UPI QR + Admin Approve/Reject
 - OTP-only alert filter + OTP group forward
 """
@@ -58,8 +58,8 @@ MAX_FIREBASES = 40
 CLEANUP_INTERVAL = 60
 SMS_MONITOR_INTERVAL = 1
 SMS_MONITOR_DURATION = 600
-SMS_MONITOR_IDLE_TIMEOUT = 600
-OTP_ACTIVE_WINDOW_SEC = 7 * 24 * 3600   # last 7 days activity = OTP-active device
+SMS_MONITOR_IDLE_TIMEOUT = 600          # 10 min session rule / idle
+OTP_ACTIVE_WINDOW_SEC = 7 * 24 * 3600   # last 7 days OTP activity
 
 NEW_USER_TRIAL_MINUTES = 15
 NEW_USER_TRIAL_SECONDS = NEW_USER_TRIAL_MINUTES * 60
@@ -244,6 +244,21 @@ def _save_referral_db():
 
 def _save_payments_db():
     _save_json(PAYMENTS_FILE, PAYMENTS_DB)
+
+
+# ============================================================
+# PHONE VALIDATION
+# ============================================================
+def _is_valid_phone(phone) -> bool:
+    if phone is None:
+        return False
+    s = str(phone).strip()
+    if not s or s.lower() in ("—", "-", "n/a", "na", "none", "null", "unknown", "undefined"):
+        return False
+    m = _PHONE_RE.search(s)
+    if not m:
+        return False
+    return bool(re.fullmatch(r"[6-9]\d{9}", m.group(1)))
 
 
 # ============================================================
@@ -630,13 +645,13 @@ def _extract_msg_time(m: dict, fallback_key: str = "") -> str:
 
 
 # ============================================================
-# IMPROVED OTP EXTRACTION (NO N/A, NO CASHBACK FALSE POSITIVE)
+# STRICT OTP EXTRACTION (NO N/A, NO CASHBACK FALSE POSITIVE)
 # ============================================================
 def _extract_otp(body: str) -> Optional[str]:
     if not body:
         return None
     text = str(body).replace("\u200b", " ").replace("\u00a0", " ")
-    # Remove URLs, currency amounts, and account numbers so they don't false-match
+    # URL, currency, account number remove
     clean = re.sub(r'(?:https?://|www\.|bit\.ly/)\S+', ' ', text, flags=re.I)
     clean = re.sub(r'(?:rs\.?|inr|₹)\s*\d+(?:\.\d+)?', ' ', clean, flags=re.I)
     clean = re.sub(r'\ba/?c\s*[\(:]?\s*\d+\b', ' ', clean, flags=re.I)
@@ -647,13 +662,11 @@ def _extract_otp(body: str) -> Optional[str]:
         r'security\s+code|auth(?:entication)?\s+code|confirmation\s+code|'
         r'\bcode\b)'
     )
-    # Keyword then code (within 40 non-digits)
     m = re.search(rf'{kw}\D{{0,40}}?(\d{{4,8}})\b', clean, re.IGNORECASE)
     if m:
         c = m.group(1)
         if c and c.isdigit() and 4 <= len(c) <= 8:
             return c
-    # Code then keyword (within 40 non-digits)
     m = re.search(rf'\b(\d{{4,8}})\b\D{{0,40}}?{kw}', clean, re.IGNORECASE)
     if m:
         c = m.group(1)
@@ -684,7 +697,7 @@ def extract_phone_from_messages(msgs) -> Optional[str]:
 
 
 # ============================================================
-# FIREBASE FETCH (ORIGINAL OTP-ACTIVE LOGIC RESTORED)
+# FIREBASE FETCH (STRICT OTP-ACTIVE + VALID PHONE ONLY)
 # ============================================================
 async def _try_fetch_clients(session, fb_url: str):
     data, status, _ = await fb_get_json(session, build_fb_endpoint(fb_url, ""))
@@ -725,17 +738,18 @@ async def _fetch_phone_lookup(session, fb_url: str, cid: str):
 
 
 def _has_recent_otp_activity(messages_node, cid: str) -> bool:
+    """Sirf tab True jab device ke recent message me actual OTP mile."""
     if not isinstance(messages_node, dict):
         return False
     m_data = messages_node.get(cid) or messages_node.get(str(cid))
     if not isinstance(m_data, dict) or not m_data:
         return False
-    pairs = _newest_with_keys(m_data, limit=5)
+    pairs = _newest_with_keys(m_data, limit=10)
     now = time.time()
     for ts_key, m in pairs:
         body = _extract_msg_body(m)
-        if _extract_otp(body):
-            return True
+        if not _extract_otp(body):
+            continue
         ts_val = None
         if isinstance(m, dict):
             for k in ("time", "timestamp", "receivedTime", "sentTime",
@@ -746,16 +760,16 @@ def _has_recent_otp_activity(messages_node, cid: str) -> bool:
                     break
         if not ts_val and ts_key:
             ts_val = str(ts_key)
-        if ts_val:
+        if ts_val and re.fullmatch(r"\d+", ts_val):
             try:
-                if re.fullmatch(r"\d+", ts_val):
-                    n = int(ts_val)
-                    if n > 1e12:
-                        n /= 1000
-                    if n > 1e9 and (now - n) <= OTP_ACTIVE_WINDOW_SEC:
-                        return True
+                n = int(ts_val)
+                if n > 1e12:
+                    n /= 1000
+                if n > 1e9 and (now - n) > OTP_ACTIVE_WINDOW_SEC:
+                    continue
             except Exception:
                 pass
+        return True
     return False
 
 
@@ -769,6 +783,15 @@ async def fetch_devices_from_one(fb_url: str, fb_tag: str,
         clients, messages_node = prefetched or await _try_fetch_clients(session, fb_url)
         if not clients:
             return {}
+
+        # Agar fallback /clients se aaya aur messages_node empty hai, root messages try karo
+        if not messages_node:
+            mdata, mst, _ = await fb_get_json(
+                session, build_fb_endpoint(fb_url, "messages"),
+                max_bytes=FB_CLIENTS_MAX_BYTES, retries=0)
+            if mst == "SUCCESS" and isinstance(mdata, dict):
+                messages_node = mdata
+
         phone_lookups = {}
         lookup_ids = [
             str(cid) for cid, info in clients.items()
@@ -787,6 +810,7 @@ async def fetch_devices_from_one(fb_url: str, fb_tag: str,
                 for cid, phone in [result]
                 if phone
             }
+
         for cid, info in clients.items():
             try:
                 if not isinstance(info, dict):
@@ -800,7 +824,7 @@ async def fetch_devices_from_one(fb_url: str, fb_tag: str,
                 if not only_online and is_online:
                     continue
 
-                # ORIGINAL STRICT OTP-ACTIVE FILTER (restored)
+                # STRICT: sirf actual OTP wale devices
                 if only_otp_active:
                     if not _has_recent_otp_activity(messages_node, cid_s):
                         continue
@@ -816,7 +840,8 @@ async def fetch_devices_from_one(fb_url: str, fb_tag: str,
                         ext = extract_phone_from_messages(m_data)
                         if ext:
                             phone = ext
-                if not phone:
+                # STRICT: valid 10-digit number hi accept karo, CID hash reject
+                if not _is_valid_phone(phone):
                     continue
                 prefixed_id = f"{fb_tag}|{cid_s}"
                 result[prefixed_id] = {
@@ -902,6 +927,8 @@ async def fetch_devices_all_firebases(fb_list: List[tuple],
         for k, v in list(r.items())[:max_per_fb]:
             phone = str(v.get("phone") or "").strip()
             real_cid = str(v.get("real_cid") or "").strip()
+            if not _is_valid_phone(phone):
+                continue
             if phone in seen_phones or real_cid in seen_cids:
                 continue
             seen_phones.add(phone)
@@ -922,16 +949,21 @@ async def refresh_global_device_cache():
         _last_refresh_time = time.monotonic()
         return global_device_cache
     try:
-        devices_task = fetch_devices_all_firebases(
+        devices = await fetch_devices_all_firebases(
             global_fb_list, only_online=True, only_otp_active=True, max_per_fb=150)
-        counts_task = fetch_counts_all_firebases(global_fb_list)
-        devices, (online_count, offline_count, per_fb) = await asyncio.gather(
-            devices_task, counts_task)
+        devices = devices or {}
+        per_fb: Dict[str, dict] = {}
+        for url, tag in global_fb_list:
+            per_fb[tag] = {"online": 0, "offline": 0}
+        for k, v in devices.items():
+            tag = str(v.get("fb_tag") or "?")
+            per_fb.setdefault(tag, {"online": 0, "offline": 0})
+            per_fb[tag]["online"] += 1
         global_device_cache = {
-            "devices": devices or {},
-            "online_count": online_count,
-            "offline_count": offline_count,
-            "per_fb": per_fb or {},
+            "devices": devices,
+            "online_count": len(devices),
+            "offline_count": 0,
+            "per_fb": per_fb,
             "updated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         }
         _save_global_device_cache(global_device_cache)
@@ -1417,7 +1449,7 @@ async def captcha_input(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 # ============================================================
-# SMS MONITOR (STRICT OTP-ONLY, NO N/A)
+# SMS MONITOR (STRICT OTP-ONLY, VALID PHONE ONLY, NO HASH)
 # ============================================================
 def _msg_fingerprint(ts_key: str, m: dict) -> str:
     sender = _extract_msg_sender(m)
@@ -1513,15 +1545,21 @@ async def _sms_monitor_loop(bot, uid: int, chat_id: int, device_id: str,
                     continue
                 body = _extract_msg_body(m) or ""
                 otp = _extract_otp(body)
-                # STRICT OTP-ONLY FILTER: non-OTP (promo/cashback) skip
+                # STRICT OTP-ONLY: OTP nahi mila to skip (N/A kabhi nahi)
                 if not otp:
                     seen_fingerprints.add(fp)
                     continue
-                sender = _extract_msg_sender(m)
+
+                # Valid phone number hi allowed; hash/CID kabhi show nahi hoga
                 dev_info = user_sessions.get(uid, {}).get("devices", {}).get(device_id, {})
                 if not dev_info:
                     dev_info = _all_valid_devices().get(device_id, {})
-                phone = dev_info.get("phone") or real_cid
+                phone = str(dev_info.get("phone") or "").strip()
+                if not _is_valid_phone(phone):
+                    seen_fingerprints.add(fp)
+                    continue
+
+                sender = _extract_msg_sender(m)
                 time_line = _format_otp_time_block(m, ts_key, tag)
 
                 otp_block = (
@@ -1532,7 +1570,7 @@ async def _sms_monitor_loop(bot, uid: int, chat_id: int, device_id: str,
                     f"{body}\n\n"
                     f"🔑 𝐎𝐓𝐏 𝐂𝐎𝐃𝐄 » {otp}\n⚡"
                 )
-                logger.info("[OTP FOUND] uid=%s device=%s otp=%s", uid, device_id, otp)
+                logger.info("[OTP FOUND] uid=%s phone=%s otp=%s", uid, phone, otp)
                 await send_blockquote(bot, chat_id, otp_block)
                 seen_fingerprints.add(fp)
 
@@ -1599,7 +1637,7 @@ def _find_fb_url_by_tag(tag: str) -> Optional[str]:
 
 
 # ============================================================
-# DEVICES UI
+# DEVICES UI (ONLY VALID OTP-ACTIVE NUMBERS)
 # ============================================================
 def _all_valid_devices() -> Dict[str, dict]:
     devs = dict(global_device_cache.get("devices") or {})
@@ -1609,8 +1647,9 @@ def _all_valid_devices() -> Dict[str, dict]:
             continue
         cid = str(v.get("real_cid") or k.split("|")[-1]).strip()
         phone = str(v.get("phone") or "").strip()
-        if not phone or phone.lower() in ("n/a", "none", "null", "—", "-"):
-            phone = cid
+        # Sirf valid 10-digit number accept; CID hash fallback hata diya
+        if not _is_valid_phone(phone):
+            continue
         vv = dict(v)
         vv["phone"] = phone
         vv["real_cid"] = cid
@@ -1633,7 +1672,7 @@ def _build_device_list_ui(keys: List[str], devs: Dict[str, dict],
             if idx < len(keys):
                 did = keys[idx]
                 info = devs.get(did, {})
-                label = f"⚡ {info.get('phone') or info.get('real_cid') or did}"
+                label = f"⚡ {info.get('phone') or '—'}"
                 row.append(styled_button(label[:24], f"devpick:{idx}", "success"))
         if row:
             rows.append(row)
@@ -1644,13 +1683,10 @@ def _build_device_list_ui(keys: List[str], devs: Dict[str, dict],
     rows.append([styled_button("🔄 REFRESH", "dev_refresh", "primary")])
     rows.append([styled_button("« BACK TO MAIN MENU", "back_main", "danger")])
 
-    online_total = int(global_device_cache.get("online_count", 0) or 0)
-    offline_total = int(global_device_cache.get("offline_count", 0) or 0)
     text = (
-        "📞 𝐃𝐄𝐕𝐈𝐂𝐄𝐒 𝐈𝐍𝐅𝐎\n\n"
-        f"🟢 𝐎𝐍𝐋𝐈𝐍𝐄 : {online_total}\n"
-        f"🔴 𝐎𝐅𝐅𝐋𝐈𝐍𝐄 : {offline_total}\n"
-        f"📊 𝐓𝐎𝐓𝐀𝐋 : {online_total + offline_total}\n\n"
+        "📞 𝐎𝐓𝐏 𝐀𝐂𝐓𝐈𝐕𝐄 𝐍𝐔𝐌𝐁𝐄𝐑𝐒\n\n"
+        f"🟢 𝐎𝐓𝐏 𝐀𝐂𝐓𝐈𝐕𝐄 : {total}\n"
+        f"📊 𝐓𝐎𝐓𝐀𝐋 𝐍𝐔𝐌𝐁𝐄𝐑𝐒 : {total}\n\n"
         "⚡ 𝐓𝐚𝐩 𝐚𝐧𝐲 𝐧𝐮𝐦𝐛𝐞𝐫 𝐛𝐞𝐥𝐨𝐰 𝐭𝐨 𝐨𝐩𝐞𝐧 𝐢𝐭𝐬 𝐝𝐞𝐭𝐚𝐢𝐥𝐬 𝐚𝐧𝐝 𝐎𝐓𝐏 𝐨𝐩𝐭𝐢𝐨𝐧𝐬."
     )
     return text, InlineKeyboardMarkup(rows)
@@ -1672,24 +1708,31 @@ async def my_devices_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
         if not devs:
             await refresh_global_device_cache()
             devs = _all_valid_devices()
-        # ORIGINAL FALLBACK FETCH (restored)
         if not devs and global_fb_list:
             devs = await fetch_devices_all_firebases(
                 global_fb_list, only_online=True, only_otp_active=True)
             if devs:
-                global_device_cache["devices"] = devs
+                per_fb = {}
+                for url, tag in global_fb_list:
+                    per_fb[tag] = {"online": 0, "offline": 0}
+                for k, v in devs.items():
+                    tag = str(v.get("fb_tag") or "?")
+                    per_fb.setdefault(tag, {"online": 0, "offline": 0})
+                    per_fb[tag]["online"] += 1
+                global_device_cache.update({
+                    "devices": devs,
+                    "online_count": len(devs),
+                    "offline_count": 0,
+                    "per_fb": per_fb,
+                    "updated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                })
                 _save_global_device_cache(global_device_cache)
 
         if not devs:
-            online_total = int(global_device_cache.get("online_count", 0) or 0)
-            offline_total = int(global_device_cache.get("offline_count", 0) or 0)
             await send_blockquote(
                 context.bot, chat_id,
-                "⚠️ 𝐍𝐎 𝐎𝐍𝐋𝐈𝐍𝐄 𝐃𝐄𝐕𝐈𝐂𝐄𝐒\n\n"
-                f"🟢 𝐎𝐍𝐋𝐈𝐍𝐄 : {online_total}\n"
-                f"🔴 𝐎𝐅𝐅𝐋𝐈𝐍𝐄 : {offline_total}\n"
-                f"🔥 𝐅𝐈𝐑𝐄𝐁𝐀𝐒𝐄𝐒 : {len(global_fb_list)}\n\n"
-                "Koi OTP-active device nahi mila.\n⚡")
+                "⚠️ 𝐍𝐎 𝐎𝐓𝐏 𝐀𝐂𝐓𝐈𝐕𝐄 𝐍𝐔𝐌𝐁𝐄𝐑𝐒\n\n"
+                "Abhi kisi bhi valid number par OTP active nahi hai.\n⚡")
             return
 
         keys = list(devs.keys())
@@ -1743,13 +1786,10 @@ async def dev_refresh_callback(update: Update, context: ContextTypes.DEFAULT_TYP
         sess["device_list"] = list(devs.keys())
         sess["page"] = 0
         if not devs:
-            online_total = int(global_device_cache.get("online_count", 0) or 0)
-            offline_total = int(global_device_cache.get("offline_count", 0) or 0)
             await send_blockquote(
                 context.bot, chat_id,
-                "⚠️ 𝐍𝐎 𝐎𝐍𝐋𝐈𝐍𝐄 𝐃𝐄𝐕𝐈𝐂𝐄𝐒\n\n"
-                f"🟢 𝐎𝐍𝐋𝐈𝐍𝐄 : {online_total}\n"
-                f"🔴 𝐎𝐅𝐅𝐋𝐈𝐍𝐄 : {offline_total}\n⚡")
+                "⚠️ 𝐍𝐎 𝐎𝐓𝐏 𝐀𝐂𝐓𝐈𝐕𝐄 𝐍𝐔𝐌𝐁𝐄𝐑𝐒\n\n"
+                "Abhi kisi bhi valid number par OTP active nahi hai.\n⚡")
             return
         text, kb = _build_device_list_ui(sess["device_list"], devs, 0)
         await send_blockquote(context.bot, chat_id, text, reply_markup=kb)
@@ -1784,14 +1824,14 @@ async def devpick_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     if idx < 0 or idx >= len(keys):
         await send_blockquote(context.bot, chat_id,
-            "❌ 𝐃𝐄𝐕𝐈𝐂𝐄 𝐍𝐎𝐓 𝐅𝐎𝐔𝐍𝐃\n\nRefresh karke dubara try karein.\n⚡")
+            "❌ 𝐍𝐔𝐌𝐁𝐄𝐑 𝐍𝐎𝐓 𝐅𝐎𝐔𝐍𝐃\n\nRefresh karke dubara try karein.\n⚡")
         return
 
     device_id = keys[idx]
     info = devs.get(device_id)
-    if not info:
+    if not info or not _is_valid_phone(info.get("phone")):
         await send_blockquote(context.bot, chat_id,
-            "❌ 𝐃𝐄𝐕𝐈𝐂𝐄 𝐍𝐎𝐓 𝐅𝐎𝐔𝐍𝐃\n\nRefresh karke dubara try karein.\n⚡")
+            "❌ 𝐍𝐔𝐌𝐁𝐄𝐑 𝐍𝐎𝐓 𝐅𝐎𝐔𝐍𝐃\n\nRefresh karke dubara try karein.\n⚡")
         return
 
     sess["current_device"] = device_id
@@ -1800,7 +1840,11 @@ async def devpick_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def _show_device_panel(context, uid: int, chat_id: int,
                              device_id: str, info: dict, page: int = 0):
-    phone = info.get("phone") or "—"
+    phone = str(info.get("phone") or "").strip()
+    if not _is_valid_phone(phone):
+        await send_blockquote(context.bot, chat_id,
+            "❌ 𝐈𝐍𝐕𝐀𝐋𝐈𝐃 𝐍𝐔𝐌𝐁𝐄𝐑\n⚡")
+        return
     real_cid = info.get("real_cid", device_id)
     tag = info.get("fb_tag", "?")
     raw = info.get("raw") or {}
@@ -1876,7 +1920,7 @@ async def lastsms_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     pairs = await fetch_last_sms(fb_url, real_cid, limit=5)
     if not pairs:
         await send_blockquote(context.bot, chat_id,
-            f"📭 𝐍𝐎 𝐒𝐌𝐒 𝐅𝐎𝐔𝐍𝐃\n\n📱 {real_cid} • 🌐 {tag}\n⚡")
+            f"📭 𝐍𝐎 𝐒𝐌𝐒 𝐅𝐎𝐔𝐍𝐃\n\n📱 {info.get('phone', '—')} • 🌐 {tag}\n⚡")
         return
     lines = ["📩 𝐋𝐀𝐒𝐓 𝟓 𝐒𝐌𝐒\n"]
     for i, (ts_key, m) in enumerate(pairs, 1):
@@ -1903,7 +1947,7 @@ async def new_or_next_number(update: Update, context: ContextTypes.DEFAULT_TYPE)
         devs = _all_valid_devices()
     if not devs:
         await send_blockquote(context.bot, chat_id,
-            "⚠️ 𝐍𝐎 𝐎𝐍𝐋𝐈𝐍𝐄 𝐃𝐄𝐕𝐈𝐂𝐄𝐒\n⚡")
+            "⚠️ 𝐍𝐎 𝐎𝐓𝐏 𝐀𝐂𝐓𝐈𝐕𝐄 𝐍𝐔𝐌𝐁𝐄𝐑𝐒\n⚡")
         return
     keys = list(devs.keys())
     prev = sess.get("current_device")
@@ -2331,11 +2375,13 @@ async def admin_generic_callback(update: Update, context: ContextTypes.DEFAULT_T
         total_users = len(known_users)
         trial_users = sum(1 for r in REFERRAL_DB.values() if r.get("new_trial_used"))
         active_users = sum(1 for u in known_users if has_access(u))
+        active_devices = len(_all_valid_devices())
         text = (
             "📊 𝐁𝐎𝐓 𝐒𝐓𝐀𝐓𝐈𝐒𝐓𝐈𝐂𝐒\n\n"
             f"👥 Total Users : {total_users}\n"
             f"🟢 Active Users : {active_users}\n"
             f"🎁 Trial Used : {trial_users}\n"
+            f"📱 OTP Active Numbers : {active_devices}\n"
             f"🔥 Firebases : {len(global_fb_list)}\n"
             f"📢 Force-Join Channels : {len(REQUIRED_CHANNELS)}\n"
             f"📨 Active Monitors : {len(sms_monitor_tasks)}\n"
@@ -2352,7 +2398,7 @@ async def admin_generic_callback(update: Update, context: ContextTypes.DEFAULT_T
             per_fb = global_device_cache.get("per_fb", {}) or {}
             for url, tag in global_fb_list:
                 c = per_fb.get(tag) or {}
-                lines.append(f"🔥 {tag} — 🟢 {c.get('online', 0)} | 🔴 {c.get('offline', 0)}")
+                lines.append(f"🔥 {tag} — 🟢 OTP: {c.get('online', 0)}")
         lines.append(f"\nTotal: {len(global_fb_list)}/{MAX_FIREBASES}\n⚡")
         rows = []
         for i, (url, tag) in enumerate(global_fb_list):
